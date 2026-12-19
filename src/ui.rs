@@ -1,0 +1,1152 @@
+//! The node tree: ownership, layout, input routing, signals and painting.
+//!
+//! Nodes live in an arena. While a widget is running, it is taken out of its slot, so it can hold
+//! `&mut self` and still reach the rest of the tree through [`Cx`].
+
+use std::{
+    any::{Any, TypeId},
+    collections::{HashMap, VecDeque},
+    ops::{Index, IndexMut},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use slotmap::{SlotMap, new_key_type};
+
+use crate::{
+    cx::Cx,
+    draw::{DrawList, Painter},
+    geom::{Color, Rect, Vec2, vec2},
+    scene::{IntoNode, Scene},
+    signal::{Connection, Handler, Signal},
+    text::TextSystem,
+    theme::{Part, State, Theme},
+    widget::{Cursor, Event, Handle, Key, KeyPress, Mods, MouseButton, NodeId, Props, Widget, short_type_name},
+};
+
+const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
+const BLINK: Duration = Duration::from_millis(530);
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+new_key_type! {
+    /// Returned by [`Ui::after`] and [`Ui::every`].
+    pub struct TimerId;
+}
+
+struct Node {
+    props: Props,
+    /// Empty only while the widget is running.
+    widget: Option<Box<dyn Widget>>,
+    /// Copied from the widget, so it can be asked while the widget is running.
+    focusable: bool,
+    parent: Option<NodeId>,
+    children: Vec<NodeId>,
+    rect: Rect,
+    /// The layout pass that last placed this node. Older than the current pass means hidden.
+    placed: u64,
+    min: Option<Vec2>,
+    /// The width `min` was computed for, if it depends on one.
+    assumed_width: Option<f32>,
+    theme: Option<Rc<Theme>>,
+}
+
+struct Popup {
+    root: NodeId,
+    owner: NodeId,
+    anchor: Rect,
+    restore_focus: Option<NodeId>,
+}
+
+/// Returns whether the timer goes on.
+type TimerFn = Box<dyn FnMut(&mut Ui) -> bool>;
+
+struct Timer {
+    due: Instant,
+    every: Option<Duration>,
+    run: Option<TimerFn>,
+}
+
+enum Queued {
+    Signal { from: NodeId, name: &'static str, args: Box<dyn Any> },
+    Event(NodeId, Event),
+    ClosePopup(NodeId),
+}
+
+/// Raw input for a [`Ui`]. [`App`](crate::App) produces these; send them yourself to embed the
+/// library in another event loop.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    PointerMoved(Vec2),
+    PointerLeft,
+    Pressed(MouseButton),
+    Released(MouseButton),
+    Scrolled(Vec2),
+    Mods(Mods),
+    Key(KeyPress),
+    Text(String),
+}
+
+/// Access to the system clipboard.
+pub trait Clipboard {
+    fn get(&mut self) -> Option<String>;
+    fn set(&mut self, text: &str);
+}
+
+#[derive(Default)]
+struct LocalClipboard(String);
+
+impl Clipboard for LocalClipboard {
+    fn get(&mut self) -> Option<String> {
+        Some(self.0.clone())
+    }
+
+    fn set(&mut self, text: &str) {
+        self.0 = text.into();
+    }
+}
+
+/// Fills the window and holds whatever the application adds first.
+struct Root;
+
+impl Widget for Root {
+    fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
+        cx.largest_min()
+    }
+
+    fn arrange(&mut self, cx: &mut Cx) {
+        for c in cx.children() {
+            cx.place_in(c, cx.rect());
+        }
+    }
+
+    fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
+        p.fill(cx.rect(), cx.theme().palette.panel);
+    }
+}
+
+/// The whole interface of one window.
+///
+/// Index it with a [`Handle`] to reach a widget: `ui[label].set_text("Done")`. Mutable access marks
+/// the layout as out of date, so the window updates by itself.
+pub struct Ui {
+    nodes: SlotMap<NodeId, Node>,
+    root: NodeId,
+    popups: Vec<Popup>,
+    theme: Rc<Theme>,
+    system_dark: bool,
+    pub(crate) text: TextSystem,
+
+    size: Vec2,
+    scale: f32,
+    pass: u64,
+    needs_layout: bool,
+    needs_redraw: bool,
+
+    pub(crate) hovered: Option<NodeId>,
+    pub(crate) focused: Option<NodeId>,
+    captured: Option<(NodeId, MouseButton)>,
+    focus_by_keyboard: bool,
+    pointer: Option<Vec2>,
+    mods: Mods,
+    last_press: Option<(Instant, Vec2, MouseButton, u32)>,
+    hover_since: Instant,
+    tooltip_shown: bool,
+
+    handlers: SlotMap<Connection, Option<Handler>>,
+    listeners: HashMap<(NodeId, &'static str), Vec<Connection>>,
+    queue: VecDeque<Queued>,
+    flushing: bool,
+    timers: SlotMap<TimerId, Timer>,
+    now: Instant,
+    blink_start: Instant,
+    blinking: bool,
+
+    state: HashMap<TypeId, Box<dyn Any>>,
+    pub(crate) clipboard: Box<dyn Clipboard>,
+    pub(crate) title: Option<String>,
+    pub(crate) quit: bool,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Ui::new()
+    }
+}
+
+impl Ui {
+    /// An empty interface. Applications normally get one from [`App::run`](crate::App::run).
+    pub fn new() -> Self {
+        let now = Instant::now();
+        let mut nodes = SlotMap::with_key();
+        let root =
+            nodes.insert(Node::new(Scene { props: Props::default(), widget: Box::new(Root), children: vec![] }, None));
+        Ui {
+            nodes,
+            root,
+            popups: Vec::new(),
+            theme: Rc::new(Theme::default()),
+            system_dark: false,
+            text: TextSystem::default(),
+            size: vec2(640.0, 480.0),
+            scale: 1.0,
+            pass: 1,
+            needs_layout: true,
+            needs_redraw: true,
+            hovered: None,
+            focused: None,
+            captured: None,
+            focus_by_keyboard: false,
+            pointer: None,
+            mods: Mods::NONE,
+            last_press: None,
+            hover_since: now,
+            tooltip_shown: false,
+            handlers: SlotMap::with_key(),
+            listeners: HashMap::new(),
+            queue: VecDeque::new(),
+            flushing: false,
+            timers: SlotMap::with_key(),
+            now,
+            blink_start: now,
+            blinking: false,
+            state: HashMap::new(),
+            clipboard: Box::new(LocalClipboard::default()),
+            title: None,
+            quit: false,
+        }
+    }
+
+    // ---- Building and walking the tree ----
+
+    /// The node that fills the window. Give it one child, usually a container.
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    /// Adds a widget, a configured [`Node`](crate::Node) or a whole [`scene!`](crate::scene!) as the last child of `parent`.
+    pub fn add<N: IntoNode>(&mut self, parent: impl Into<NodeId>, node: N) -> N::Handle {
+        self.insert(parent, usize::MAX, node)
+    }
+
+    /// Like [`Ui::add`], at a position among the existing children.
+    pub fn insert<N: IntoNode>(&mut self, parent: impl Into<NodeId>, index: usize, node: N) -> N::Handle {
+        let parent = parent.into();
+        let id = self.grow(node.into_scene(), Some(parent));
+        let siblings = &mut self.node_mut(parent).children;
+        siblings.insert(index.min(siblings.len()), id);
+        self.request_layout();
+        N::handle(id)
+    }
+
+    fn grow(&mut self, mut scene: Scene, parent: Option<NodeId>) -> NodeId {
+        let children = std::mem::take(&mut scene.children);
+        let id = self.nodes.insert(Node::new(scene, parent));
+        let children = children.into_iter().map(|c| self.grow(c, Some(id))).collect();
+        self.nodes[id].children = children;
+        id
+    }
+
+    /// Removes a node, everything inside it, and their signal connections.
+    pub fn remove(&mut self, node: impl Into<NodeId>) {
+        let id = node.into();
+        assert!(id != self.root, "the root node cannot be removed");
+        let Some(n) = self.nodes.get(id) else { return };
+        if let Some(p) = n.parent {
+            self.node_mut(p).children.retain(|c| *c != id);
+        }
+        let mut gone = vec![id];
+        let mut i = 0;
+        while i < gone.len() {
+            gone.extend_from_slice(&self.nodes[gone[i]].children);
+            i += 1;
+        }
+        for g in &gone {
+            self.nodes.remove(*g);
+        }
+        let lost = |n: Option<NodeId>| n.filter(|n| !gone.contains(n));
+        self.hovered = lost(self.hovered);
+        self.focused = lost(self.focused);
+        self.captured = self.captured.filter(|(n, _)| !gone.contains(n));
+        let handlers = &mut self.handlers;
+        self.listeners.retain(|(n, _), list| {
+            let keep = !gone.contains(n);
+            if !keep {
+                list.iter().for_each(|c| drop(handlers.remove(*c)));
+            }
+            keep
+        });
+        let orphans: Vec<_> = self.popups.iter().filter(|p| gone.contains(&p.owner)).map(|p| p.root).collect();
+        orphans.into_iter().for_each(|p| self.close_popup(p));
+        self.request_layout();
+    }
+
+    /// Removes every child of a node.
+    pub fn clear(&mut self, node: impl Into<NodeId>) {
+        for c in self.children(node).to_vec() {
+            self.remove(c);
+        }
+    }
+
+    /// Moves a node to another position among its siblings.
+    pub fn move_to(&mut self, node: impl Into<NodeId>, index: usize) {
+        let id = node.into();
+        if let Some(p) = self.node(id).parent {
+            let siblings = &mut self.node_mut(p).children;
+            siblings.retain(|c| *c != id);
+            siblings.insert(index.min(siblings.len()), id);
+            self.request_layout();
+        }
+    }
+
+    pub fn contains(&self, node: impl Into<NodeId>) -> bool {
+        self.nodes.contains_key(node.into())
+    }
+
+    pub fn parent(&self, node: impl Into<NodeId>) -> Option<NodeId> {
+        self.node(node.into()).parent
+    }
+
+    pub fn children(&self, node: impl Into<NodeId>) -> &[NodeId] {
+        &self.node(node.into()).children
+    }
+
+    /// Finds a node by name inside `scope`, including `scope` itself.
+    ///
+    /// Panics if there is no such node or it holds another type of widget. Use [`Ui::find`] to check first.
+    pub fn get<T: Widget>(&self, scope: impl Into<NodeId>, name: &str) -> Handle<T> {
+        let Some(id) = self.find(scope, name) else { panic!("there is no node named {name:?} in this scene") };
+        self.cast(id).unwrap_or_else(|| panic!("the node named {name:?} is not a {}", short_type_name::<T>()))
+    }
+
+    /// Finds a node of any type by name.
+    pub fn find(&self, scope: impl Into<NodeId>, name: &str) -> Option<NodeId> {
+        let id = scope.into();
+        if self.node(id).props.name == name {
+            return Some(id);
+        }
+        self.children(id).iter().find_map(|c| self.find(*c, name))
+    }
+
+    /// Turns an untyped id into a handle if its widget is a `T`.
+    pub fn cast<T: Widget>(&self, node: impl Into<NodeId>) -> Option<Handle<T>> {
+        let id = node.into();
+        self.nodes.get(id)?.get::<T>().map(|_| Handle::new(id))
+    }
+
+    fn node(&self, id: NodeId) -> &Node {
+        self.nodes.get(id).expect("this node has been removed")
+    }
+
+    fn node_mut(&mut self, id: NodeId) -> &mut Node {
+        self.nodes.get_mut(id).expect("this node has been removed")
+    }
+
+    // ---- Node settings ----
+
+    pub fn props(&self, node: impl Into<NodeId>) -> &Props {
+        &self.node(node.into()).props
+    }
+
+    /// Settings shared by all nodes, such as size flags and the name.
+    pub fn props_mut(&mut self, node: impl Into<NodeId>) -> &mut Props {
+        self.request_layout();
+        &mut self.node_mut(node.into()).props
+    }
+
+    pub fn show(&mut self, node: impl Into<NodeId>) {
+        self.props_mut(node).visible = true;
+    }
+
+    /// Hides a node. Its container closes the gap.
+    pub fn hide(&mut self, node: impl Into<NodeId>) {
+        self.props_mut(node).visible = false;
+    }
+
+    pub fn set_disabled(&mut self, node: impl Into<NodeId>, disabled: bool) {
+        self.props_mut(node).disabled = disabled;
+    }
+
+    /// Whether neither the node nor anything around it is disabled.
+    pub fn is_enabled(&self, node: impl Into<NodeId>) -> bool {
+        self.ancestors(node.into()).all(|n| !self.node(n).props.disabled)
+    }
+
+    /// The node itself, then its parent, and so on.
+    fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(Some(id), |n| self.nodes.get(*n)?.parent)
+    }
+
+    /// Where the node is, in window coordinates. Empty if it is hidden.
+    pub fn rect(&self, node: impl Into<NodeId>) -> Rect {
+        let n = self.node(node.into());
+        if n.placed == 0 { Rect::ZERO } else { n.rect }
+    }
+
+    /// Whether the node was part of the last layout.
+    pub fn is_shown(&self, node: impl Into<NodeId>) -> bool {
+        self.node(node.into()).placed == self.pass
+    }
+
+    // ---- Theme ----
+
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    /// Replaces the theme of the whole window.
+    pub fn set_theme(&mut self, mut theme: Theme) {
+        theme.resolve(self.system_dark);
+        self.theme = Rc::new(theme);
+        self.request_layout();
+    }
+
+    /// Gives one node and everything inside it a different theme.
+    pub fn set_theme_for(&mut self, node: impl Into<NodeId>, mut theme: Theme) {
+        theme.resolve(self.system_dark);
+        self.node_mut(node.into()).theme = Some(Rc::new(theme));
+        self.request_layout();
+    }
+
+    /// The theme in effect at a node.
+    pub fn theme_of(&self, node: impl Into<NodeId>) -> Rc<Theme> {
+        self.ancestors(node.into()).find_map(|n| self.nodes.get(n)?.theme.clone()).unwrap_or_else(|| self.theme.clone())
+    }
+
+    /// Tells themes in [`ColorMode::System`](crate::ColorMode::System) which palette the desktop uses.
+    pub fn set_system_dark(&mut self, dark: bool) {
+        if self.system_dark != dark {
+            self.system_dark = dark;
+            let nodes = self.nodes.values_mut().filter_map(|n| n.theme.as_mut());
+            for theme in nodes.chain([&mut self.theme]) {
+                Rc::make_mut(theme).resolve(dark);
+            }
+            self.request_layout();
+        }
+    }
+
+    /// Adds a font from TTF or OTF data.
+    pub fn add_font(&mut self, data: Vec<u8>) {
+        self.text.add_font(data);
+        self.request_layout();
+    }
+
+    // ---- Signals, timers and application state ----
+
+    /// Calls `f` whenever `from` sends `signal`.
+    pub fn connect<W: Widget, A: Clone + 'static>(
+        &mut self,
+        from: Handle<W>,
+        signal: Signal<W, A>,
+        mut f: impl FnMut(&mut Ui, A) + 'static,
+    ) -> Connection {
+        let handler: Handler = Box::new(move |ui, args| {
+            let args = args.downcast_ref::<A>().expect("two signals of this widget share a name");
+            f(ui, args.clone());
+        });
+        let c = self.handlers.insert(Some(handler));
+        self.listeners.entry((from.id, signal.name)).or_default().push(c);
+        c
+    }
+
+    pub fn disconnect(&mut self, connection: Connection) {
+        self.handlers.remove(connection);
+        self.listeners.values_mut().for_each(|l| l.retain(|c| *c != connection));
+    }
+
+    /// Sends a signal on behalf of a widget. Handlers run once the current event is finished.
+    pub fn emit<W: Widget, A: Clone + 'static>(&mut self, from: Handle<W>, signal: Signal<W, A>, args: A) {
+        self.emit_from(from.id, signal.name, args);
+    }
+
+    pub(crate) fn emit_from(&mut self, from: NodeId, name: &'static str, args: impl Any) {
+        self.queue.push_back(Queued::Signal { from, name, args: Box::new(args) });
+    }
+
+    /// Runs `f` once, after a delay.
+    pub fn after(&mut self, delay: Duration, f: impl FnOnce(&mut Ui) + 'static) -> TimerId {
+        let mut f = Some(f);
+        let run = Box::new(move |ui: &mut Ui| {
+            if let Some(f) = f.take() {
+                f(ui);
+            }
+            false
+        });
+        self.timers.insert(Timer { due: self.now + delay, every: None, run: Some(run) })
+    }
+
+    /// Runs `f` again and again until it returns `false` or the timer is cancelled.
+    pub fn every(&mut self, interval: Duration, f: impl FnMut(&mut Ui) -> bool + 'static) -> TimerId {
+        let interval = interval.max(Duration::from_millis(1));
+        self.timers.insert(Timer { due: self.now + interval, every: Some(interval), run: Some(Box::new(f)) })
+    }
+
+    pub fn cancel(&mut self, timer: TimerId) {
+        self.timers.remove(timer);
+    }
+
+    /// Stores application data, one value per type. Handlers reach it with [`Ui::state`] and [`Ui::with_state`].
+    pub fn insert_state<S: 'static>(&mut self, state: S) {
+        self.state.insert(TypeId::of::<S>(), Box::new(state));
+    }
+
+    /// Reads application data. Panics if none of this type was stored.
+    pub fn state<S: 'static>(&self) -> &S {
+        self.state.get(&TypeId::of::<S>()).and_then(|s| s.downcast_ref()).unwrap_or_else(|| missing_state::<S>())
+    }
+
+    /// Changes application data without touching the interface. See [`Ui::with_state`] to do both.
+    pub fn state_mut<S: 'static>(&mut self) -> &mut S {
+        self.state.get_mut(&TypeId::of::<S>()).and_then(|s| s.downcast_mut()).unwrap_or_else(|| missing_state::<S>())
+    }
+
+    /// Hands out the interface and the application data at the same time.
+    pub fn with_state<S: 'static, R>(&mut self, f: impl FnOnce(&mut Ui, &mut S) -> R) -> R {
+        let mut boxed = self.state.remove(&TypeId::of::<S>()).unwrap_or_else(|| missing_state::<S>());
+        let r = f(self, boxed.downcast_mut().expect("stored under its own type"));
+        self.state.entry(TypeId::of::<S>()).or_insert(boxed);
+        r
+    }
+
+    /// Runs queued signals until none are left.
+    fn flush(&mut self) {
+        if self.flushing {
+            return;
+        }
+        self.flushing = true;
+        let mut steps = 0;
+        while let Some(q) = self.queue.pop_front() {
+            steps += 1;
+            assert!(steps < 100_000, "signals keep triggering each other");
+            match q {
+                Queued::Event(id, e) => {
+                    self.deliver(id, &e);
+                }
+                Queued::ClosePopup(id) => self.close_popup(id),
+                Queued::Signal { from, name, args } => {
+                    for c in self.listeners.get(&(from, name)).cloned().unwrap_or_default() {
+                        // Taken out while it runs, so it may change connections itself.
+                        if let Some(mut f) = self.handlers.get_mut(c).and_then(Option::take) {
+                            f(self, &*args);
+                            if let Some(slot) = self.handlers.get_mut(c) {
+                                *slot = Some(f);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.flushing = false;
+    }
+
+    // ---- Window ----
+
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.title = Some(title.into());
+    }
+
+    /// Closes the window after the current event.
+    pub fn quit(&mut self) {
+        self.quit = true;
+    }
+
+    pub fn clipboard(&mut self) -> &mut dyn Clipboard {
+        &mut *self.clipboard
+    }
+
+    /// Replaces the clipboard, for embedding or tests.
+    pub fn set_clipboard(&mut self, clipboard: impl Clipboard + 'static) {
+        self.clipboard = Box::new(clipboard);
+    }
+
+    /// The modifier keys held right now.
+    pub fn mods(&self) -> Mods {
+        self.mods
+    }
+
+    /// Size of the window in logical pixels.
+    pub fn size(&self) -> Vec2 {
+        self.size
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Sets the window size in logical pixels, and how many physical pixels each one covers.
+    pub fn resize(&mut self, size: Vec2, scale: f32) {
+        if (self.size, self.scale) != (size, scale) {
+            (self.size, self.scale) = (size, scale);
+            self.close_popups();
+            self.request_layout();
+        }
+    }
+
+    /// The smallest window that fits the content.
+    pub fn min_size(&mut self) -> Vec2 {
+        self.layout();
+        self.measure(self.root)
+    }
+
+    // ---- Layout ----
+
+    pub(crate) fn request_layout(&mut self) {
+        (self.needs_layout, self.needs_redraw) = (true, true);
+    }
+
+    pub(crate) fn request_redraw(&mut self) {
+        self.needs_redraw = true;
+    }
+
+    /// Brings every rectangle up to date. Does nothing if nothing changed.
+    pub fn layout(&mut self) {
+        if !self.needs_layout {
+            return;
+        }
+        // Heights that depend on widths settle in two rounds; the rest is a safety margin.
+        for _ in 0..4 {
+            self.pass += 1;
+            self.nodes.values_mut().for_each(|n| n.min = None);
+            let size = self.size.max(self.measure(self.root));
+            self.place(self.root, Rect::at(Vec2::ZERO, size));
+            for i in 0..self.popups.len() {
+                self.place_popup(i);
+            }
+            let pass = self.pass;
+            let settled = |n: &Node| n.placed != pass || n.assumed_width.is_none_or(|w| (w - n.rect.w).abs() < 0.5);
+            if self.nodes.values().all(settled) {
+                break;
+            }
+        }
+        self.needs_layout = false;
+        if let Some(f) = self.focused
+            && !self.is_shown(f)
+        {
+            self.focused = None;
+        }
+        self.update_hover();
+    }
+
+    fn place_popup(&mut self, i: usize) {
+        let (id, anchor) = (self.popups[i].root, self.popups[i].anchor);
+        let (min, win) = (self.measure(id), self.size);
+        let size = vec2(min.x.max(anchor.w).min(win.x), min.y.min(win.y - 8.0));
+        let (below, above) = (anchor.bottom() + 3.0, anchor.y - 3.0 - size.y);
+        let y = if below + size.y <= win.y || above < 0.0 { below.min(win.y - size.y - 4.0).max(0.0) } else { above };
+        let x = anchor.x.min(win.x - size.x).max(0.0);
+        self.place(id, Rect::at(vec2(x, y), size));
+    }
+
+    pub(crate) fn measure(&mut self, id: NodeId) -> Vec2 {
+        if let Some(m) = self.node(id).min {
+            return m;
+        }
+        self.node_mut(id).assumed_width = None;
+        let m = self.run(id, |w, cx| w.min_size(cx)).unwrap_or_default();
+        let n = self.node_mut(id);
+        let m = m.max(n.props.min_size);
+        n.min = Some(m);
+        m
+    }
+
+    pub(crate) fn place(&mut self, id: NodeId, rect: Rect) {
+        let (pass, scale) = (self.pass, self.scale);
+        let n = self.node_mut(id);
+        (n.rect, n.placed) = (rect.snapped(scale), pass);
+        self.run(id, |w, cx| w.arrange(cx));
+    }
+
+    pub(crate) fn expected_width(&mut self, id: NodeId, first_guess: f32) -> f32 {
+        let n = self.node_mut(id);
+        let w = if n.placed > 0 { n.rect.w } else { first_guess };
+        n.assumed_width = Some(w);
+        w
+    }
+
+    /// Takes the widget out of its node, runs `f`, and puts it back.
+    fn run<R>(&mut self, id: NodeId, f: impl FnOnce(&mut dyn Widget, &mut Cx) -> R) -> Option<R> {
+        let mut w = self.nodes.get_mut(id)?.widget.take()?;
+        let r = f(&mut *w, &mut Cx { ui: self, id });
+        if let Some(n) = self.nodes.get_mut(id) {
+            n.focusable = w.focusable();
+            n.widget = Some(w);
+        }
+        Some(r)
+    }
+
+    // ---- Input ----
+
+    /// Feeds one input event through the tree and runs the signals it causes.
+    pub fn input(&mut self, input: Input) {
+        self.layout();
+        match input {
+            Input::PointerMoved(p) => {
+                self.pointer = Some(p);
+                self.update_hover();
+                if let Some(id) = self.captured.map(|c| c.0).or(self.hovered) {
+                    self.deliver(id, &Event::Move { pos: p });
+                }
+            }
+            Input::PointerLeft => {
+                self.pointer = None;
+                self.update_hover();
+            }
+            Input::Pressed(b) => self.press(b),
+            Input::Released(button) => {
+                if let Some((id, b)) = self.captured
+                    && b == button
+                {
+                    self.captured = None;
+                    let pos = self.pointer.unwrap_or(vec2(-1.0, -1.0));
+                    let inside = self.contains(id) && self.hit(pos).is_some_and(|h| self.ancestors(h).any(|a| a == id));
+                    self.deliver(id, &Event::Release { pos, button, inside });
+                    self.update_hover();
+                }
+            }
+            Input::Scrolled(delta) => {
+                if let Some(target) = self.pointer.and_then(|p| self.hit(p)) {
+                    self.bubble(target, &Event::Wheel { delta, mods: self.mods });
+                }
+            }
+            Input::Mods(m) => self.mods = m,
+            Input::Key(k) => self.key(k),
+            Input::Text(t) => {
+                if let Some(f) = self.focused {
+                    self.blink_start = self.now;
+                    self.deliver(f, &Event::Text(t));
+                }
+            }
+        }
+        self.flush();
+    }
+
+    fn press(&mut self, button: MouseButton) {
+        let Some(pos) = self.pointer else { return };
+        self.hide_tooltip();
+        if let Some(p) = self.popups.last()
+            && !self.rect(p.root).contains(pos)
+        {
+            self.close_popups();
+            return;
+        }
+        let clicks = match self.last_press {
+            Some((at, p, b, n))
+                if b == button
+                    && self.now - at < DOUBLE_CLICK
+                    && (p.x - pos.x).abs().max((p.y - pos.y).abs()) < 5.0 =>
+            {
+                n + 1
+            }
+            _ => 1,
+        };
+        self.last_press = Some((self.now, pos, button, clicks));
+        let Some(target) = self.hit(pos) else { return };
+        if !self.is_enabled(target) {
+            return;
+        }
+        let popups = self.popups.len();
+        if let Some(id) = self.bubble(target, &Event::Press { pos, button, clicks, mods: self.mods }) {
+            self.captured = Some((id, button));
+            // A press that opened a popup has already moved focus there.
+            if self.focusable(id) && self.popups.len() == popups {
+                self.focus_with(id, false);
+            }
+        }
+    }
+
+    fn key(&mut self, k: KeyPress) {
+        self.hide_tooltip();
+        self.blink_start = self.now;
+        self.request_redraw();
+        let (key, mods) = (k.key, k.mods);
+        if let Some(f) = self.focused
+            && self.is_enabled(f)
+            && self.bubble(f, &Event::Key(k)).is_some()
+        {
+            return;
+        }
+        match key {
+            Key::Tab if !mods.ctrl && !mods.alt => self.focus_next(mods.shift),
+            Key::Escape => {
+                if let Some(p) = self.popups.last() {
+                    self.close_popup(p.root);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Sends an event to a node and then its ancestors until one uses it. Returns that node.
+    fn bubble(&mut self, from: NodeId, event: &Event) -> Option<NodeId> {
+        let mut next = Some(from);
+        while let Some(id) = next {
+            next = self.nodes.get(id)?.parent;
+            if self.is_enabled(id) && self.deliver(id, event) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    fn deliver(&mut self, id: NodeId, event: &Event) -> bool {
+        self.run(id, |w, cx| w.event(cx, event)).unwrap_or(false)
+    }
+
+    /// The front-most node under a point. Open popups hide everything behind them.
+    fn hit(&self, p: Vec2) -> Option<NodeId> {
+        match self.popups.last() {
+            Some(popup) => self.hit_in(popup.root, p),
+            None => self.hit_in(self.root, p),
+        }
+    }
+
+    fn hit_in(&self, id: NodeId, p: Vec2) -> Option<NodeId> {
+        let n = self.nodes.get(id)?;
+        let w = n.widget.as_deref()?;
+        let inside = n.rect.contains(p);
+        if n.placed != self.pass || (w.clips() && !inside) {
+            return None;
+        }
+        let child = n.children.iter().rev().find_map(|c| self.hit_in(*c, p));
+        child.or((inside && w.catches_mouse()).then_some(id))
+    }
+
+    fn update_hover(&mut self) {
+        let under = self.pointer.and_then(|p| self.hit(p));
+        let new = match self.captured {
+            Some((c, _)) => under.filter(|u| self.ancestors(*u).any(|a| a == c)).map(|_| c),
+            None => under,
+        };
+        if new != self.hovered {
+            let old = std::mem::replace(&mut self.hovered, new);
+            self.hide_tooltip();
+            self.hover_since = self.now;
+            for (id, e) in [(old, Event::Leave), (new, Event::Enter)] {
+                if let Some(id) = id {
+                    self.queue.push_back(Queued::Event(id, e));
+                }
+            }
+            self.request_redraw();
+        }
+    }
+
+    /// The pointer shape for whatever is under it.
+    pub fn cursor(&mut self) -> Cursor {
+        let Some(id) = self.captured.map(|c| c.0).or(self.hovered) else { return Cursor::Arrow };
+        let pos = self.pointer.unwrap_or_default();
+        if !self.is_enabled(id) {
+            return Cursor::Arrow;
+        }
+        self.run(id, |w, cx| w.cursor(cx, pos)).unwrap_or_default()
+    }
+
+    // ---- Focus ----
+
+    fn focusable(&self, id: NodeId) -> bool {
+        self.is_enabled(id) && self.node(id).focusable
+    }
+
+    /// Whether the keyboard, rather than the pointer, moved focus last.
+    pub fn keyboard_focus(&self) -> bool {
+        self.focus_by_keyboard
+    }
+
+    pub fn focused(&self) -> Option<NodeId> {
+        self.focused
+    }
+
+    /// Moves keyboard focus to a node.
+    pub fn focus(&mut self, node: impl Into<NodeId>) {
+        self.focus_with(node.into(), self.focus_by_keyboard);
+    }
+
+    fn focus_with(&mut self, id: NodeId, by_keyboard: bool) {
+        self.focus_by_keyboard = by_keyboard;
+        self.blink_start = self.now;
+        self.request_redraw();
+        if self.focused != Some(id) {
+            if let Some(old) = self.focused.replace(id) {
+                self.queue.push_back(Queued::Event(old, Event::Blur));
+            }
+            self.queue.push_back(Queued::Event(id, Event::Focus { by_keyboard }));
+        }
+    }
+
+    /// Takes keyboard focus away from whatever has it.
+    pub fn blur(&mut self) {
+        if let Some(old) = self.focused.take() {
+            self.queue.push_back(Queued::Event(old, Event::Blur));
+            self.request_redraw();
+        }
+    }
+
+    /// Moves focus to the next widget that takes it, or the previous one.
+    pub fn focus_next(&mut self, backwards: bool) {
+        self.layout();
+        let mut stops = Vec::new();
+        self.collect_stops(self.popups.last().map_or(self.root, |p| p.root), &mut stops);
+        if stops.is_empty() {
+            return;
+        }
+        let n = stops.len();
+        let at = self.focused.and_then(|f| stops.iter().position(|s| *s == f));
+        let to = match (at, backwards) {
+            (Some(i), false) => (i + 1) % n,
+            (Some(i), true) => (i + n - 1) % n,
+            (None, false) => 0,
+            (None, true) => n - 1,
+        };
+        self.focus_with(stops[to], true);
+        self.reveal(stops[to]);
+    }
+
+    fn collect_stops(&self, id: NodeId, out: &mut Vec<NodeId>) {
+        if self.is_shown(id) && !self.node(id).props.disabled {
+            if self.focusable(id) {
+                out.push(id);
+            }
+            self.children(id).iter().for_each(|c| self.collect_stops(*c, out));
+        }
+    }
+
+    /// Scrolls whatever is needed to bring a node into view.
+    pub fn reveal(&mut self, node: impl Into<NodeId>) {
+        self.layout();
+        let id = node.into();
+        let rect = self.rect(id);
+        for a in self.ancestors(id).skip(1).collect::<Vec<_>>() {
+            self.deliver(a, &Event::Reveal(rect));
+        }
+    }
+
+    /// Where typed text goes, if the focused widget accepts any.
+    pub(crate) fn text_caret(&mut self) -> Option<Rect> {
+        let f = self.focused?;
+        self.run(f, |w, cx| w.text_caret(cx)).flatten()
+    }
+
+    // ---- Popups and tooltips ----
+
+    /// Opens `node` next to `anchor`, above everything else, and focuses it. Escape or a click
+    /// outside closes it, as does removing `owner`.
+    pub fn open_popup<N: IntoNode>(&mut self, owner: impl Into<NodeId>, anchor: Rect, node: N) -> N::Handle {
+        let owner = owner.into();
+        let theme = self.theme_of(owner);
+        let root = self.grow(node.into_scene(), None);
+        self.node_mut(root).theme = Some(theme);
+        let restore_focus = if self.focusable(owner) { Some(owner) } else { self.focused };
+        self.popups.push(Popup { root, owner, anchor, restore_focus });
+        self.focus_with(root, self.focus_by_keyboard);
+        self.request_layout();
+        N::handle(root)
+    }
+
+    /// Closes a popup once the signals already on their way have been handled.
+    pub(crate) fn close_popup_later(&mut self, popup: NodeId) {
+        self.queue.push_back(Queued::ClosePopup(popup));
+    }
+
+    pub fn close_popup(&mut self, popup: impl Into<NodeId>) {
+        let id = popup.into();
+        if let Some(i) = self.popups.iter().position(|p| p.root == id) {
+            let p = self.popups.remove(i);
+            self.remove(id);
+            if let Some(f) = p.restore_focus.filter(|f| self.contains(*f)) {
+                self.focus_with(f, self.focus_by_keyboard);
+            }
+        }
+    }
+
+    pub fn close_popups(&mut self) {
+        while let Some(p) = self.popups.last() {
+            self.close_popup(p.root);
+        }
+    }
+
+    pub fn has_popup(&self) -> bool {
+        !self.popups.is_empty()
+    }
+
+    fn hide_tooltip(&mut self) {
+        // Also restarts the delay, so a tooltip does not pop up right after a click.
+        self.hover_since = self.now;
+        if std::mem::take(&mut self.tooltip_shown) {
+            self.request_redraw();
+        }
+    }
+
+    fn tooltip(&self) -> Option<&str> {
+        self.captured.is_none().then_some(())?;
+        let text = self.ancestors(self.hovered?).map(|n| &self.node(n).props.tooltip).find(|t| !t.is_empty())?;
+        Some(text)
+    }
+
+    // ---- Time ----
+
+    /// Advances the clock: runs timers, blinks the caret and shows tooltips.
+    pub fn tick(&mut self, now: Instant) {
+        let blink = |t: Instant, start: Instant| t.saturating_duration_since(start).as_millis() / BLINK.as_millis() % 2;
+        if self.blinking && blink(now, self.blink_start) != blink(self.now, self.blink_start) {
+            self.request_redraw();
+        }
+        self.now = now;
+        let mut due: Vec<_> = self.timers.iter().filter(|(_, t)| t.due <= now).map(|(id, t)| (t.due, id)).collect();
+        due.sort();
+        for (_, id) in due {
+            let Some(mut run) = self.timers.get_mut(id).and_then(|t| t.run.take()) else { continue };
+            let again = run(self);
+            if let Some(t) = self.timers.get_mut(id) {
+                match t.every.filter(|_| again) {
+                    Some(step) => {
+                        t.run = Some(run);
+                        t.due = (t.due + step).max(now);
+                    }
+                    None => drop(self.timers.remove(id)),
+                }
+            }
+        }
+        if !self.tooltip_shown && self.tooltip().is_some() && now - self.hover_since >= TOOLTIP_DELAY {
+            self.tooltip_shown = true;
+            self.request_redraw();
+        }
+        self.flush();
+    }
+
+    /// When [`Ui::tick`] next has something to do.
+    pub fn next_tick(&self) -> Option<Instant> {
+        let blink = self.blinking.then(|| {
+            let done = self.now.saturating_duration_since(self.blink_start).as_millis() / BLINK.as_millis();
+            self.blink_start + BLINK * (done as u32 + 1)
+        });
+        let tooltip = (!self.tooltip_shown && self.tooltip().is_some()).then(|| self.hover_since + TOOLTIP_DELAY);
+        self.timers.values().map(|t| t.due).chain(blink).chain(tooltip).min()
+    }
+
+    pub(crate) fn caret_visible(&mut self) -> bool {
+        self.blinking = true;
+        (self.now.saturating_duration_since(self.blink_start).as_millis() / BLINK.as_millis()).is_multiple_of(2)
+    }
+
+    // ---- Painting ----
+
+    /// Whether anything changed since the last [`Ui::paint`].
+    pub fn needs_redraw(&self) -> bool {
+        self.needs_redraw || self.needs_layout
+    }
+
+    /// Draws the whole interface into a list for a renderer.
+    pub fn paint(&mut self) -> DrawList {
+        self.layout();
+        self.flush();
+        self.layout();
+        self.needs_redraw = false;
+        self.blinking = false;
+        self.text.end_frame();
+        let mut p = Painter::new(Rect::at(Vec2::ZERO, self.size));
+        self.paint_node(self.root, &mut p);
+        for i in 0..self.popups.len() {
+            self.paint_node(self.popups[i].root, &mut p);
+        }
+        if self.tooltip_shown {
+            self.paint_tooltip(&mut p);
+        }
+        p.list
+    }
+
+    fn paint_node(&mut self, id: NodeId, p: &mut Painter) {
+        let n = self.node(id);
+        let (rect, disabled, children) = (n.rect, n.props.disabled, n.children.clone());
+        let Some(w) = n.widget.as_deref() else { return };
+        let (clips, ring) = (w.clips(), w.focus_ring());
+        let seen = rect.intersect(p.clip());
+        if n.placed != self.pass || (clips && (seen.w <= 0.0 || seen.h <= 0.0)) {
+            return;
+        }
+        let alpha = p.alpha;
+        if disabled && alpha == 1.0 {
+            p.alpha = 0.45;
+        }
+        // Leaves room for shadows and other small things drawn past the edges.
+        let near = rect.inset(-32.0).intersect(p.clip());
+        let seen = near.w > 0.0 && near.h > 0.0;
+        if seen {
+            self.run(id, |w, cx| w.draw(cx, p));
+        }
+        if clips {
+            p.push_clip(rect);
+        }
+        children.into_iter().for_each(|c| self.paint_node(c, p));
+        if clips {
+            p.pop_clip();
+        }
+        if seen {
+            self.run(id, |w, cx| w.draw_over(cx, p));
+        }
+        if ring && self.focused == Some(id) && self.focus_by_keyboard {
+            let t = self.theme_of(id);
+            let r = if t.radius > 0.0 { t.radius + 3.0 } else { 0.0 };
+            p.rounded(rect.inset(-3.0), [r; 4], Color::TRANSPARENT, t.palette.accent, 2.0);
+        }
+        p.alpha = alpha;
+    }
+
+    fn paint_tooltip(&mut self, p: &mut Painter) {
+        let (Some(text), Some(at), Some(over)) = (self.tooltip().map(String::from), self.pointer, self.hovered) else {
+            return;
+        };
+        let theme = self.theme_of(over);
+        let style = theme.style(Part::Tooltip, "", State::default());
+        let font = theme.font_for(&style);
+        let t = self.text.layout(&text, &font, Some(320.0));
+        let size = t.size() + vec2(16.0, 8.0);
+        let mut pos = at + vec2(10.0, 20.0);
+        if pos.y + size.y > self.size.y {
+            pos.y = at.y - size.y - 6.0;
+        }
+        pos.x = pos.x.min(self.size.x - size.x - 4.0).max(4.0);
+        let rect = Rect::at(pos, size).snapped(self.scale);
+        p.style(rect, &style);
+        p.text(&t, rect.pos() + vec2(8.0, 4.0), style.text);
+    }
+}
+
+fn missing_state<S>() -> ! {
+    panic!("no state of type {} was stored with Ui::insert_state, or it is in use", short_type_name::<S>())
+}
+
+impl Node {
+    fn new(s: Scene, parent: Option<NodeId>) -> Self {
+        Node {
+            props: s.props,
+            focusable: s.widget.focusable(),
+            widget: Some(s.widget),
+            parent,
+            children: Vec::new(),
+            rect: Rect::ZERO,
+            placed: 0,
+            min: None,
+            assumed_width: None,
+            theme: None,
+        }
+    }
+
+    fn get<T: Widget>(&self) -> Option<&T> {
+        let w: &dyn Any = self.widget.as_deref()?;
+        w.downcast_ref()
+    }
+}
+
+impl<T: Widget> Index<Handle<T>> for Ui {
+    type Output = T;
+
+    fn index(&self, h: Handle<T>) -> &T {
+        self.node(h.id).get().expect("this widget is busy handling an event")
+    }
+}
+
+impl<T: Widget> IndexMut<Handle<T>> for Ui {
+    fn index_mut(&mut self, h: Handle<T>) -> &mut T {
+        self.request_layout();
+        let w: &mut dyn Any = self.node_mut(h.id).widget.as_deref_mut().expect("this widget is busy handling an event");
+        w.downcast_mut().expect("a handle always matches its widget")
+    }
+}

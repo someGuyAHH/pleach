@@ -1,0 +1,230 @@
+# Pleach
+
+A desktop GUI library for Rust, built around a node tree in the style of Godot's Control nodes. You nest containers, set a few layout flags, and connect signals to closures. It draws everything itself with OpenGL 3.3.
+
+![A texture import tool with a file list, a form and a progress bar](docs/importer.png)
+
+```rust,no_run
+use pleach::prelude::*;
+
+fn main() -> pleach::Result {
+    App::new("Hello").size(400, 200).run(|ui| {
+        let root = ui.root();
+        let center = ui.add(root, CenterContainer);
+        let column = ui.add(center, VBoxContainer::new());
+        let label = ui.add(column, Label::new("Not pressed yet").align(Align::Center));
+        let button = ui.add(column, Button::new("Press me").variation("primary"));
+
+        let mut count = 0;
+        ui.connect(button, Button::PRESSED, move |ui, _| {
+            count += 1;
+            ui[label].set_text(format!("Pressed {count} times"));
+        });
+    })
+}
+```
+
+The examples are small complete programs:
+
+```text
+cargo run --example hello
+cargo run --example importer    a desktop tool with a form and a job
+cargo run --example gallery     every widget, in every theme
+cargo run --example overlay     anchored panels over a picture, as in a game
+```
+
+## The tree
+
+`Ui` owns every node. `ui.add` returns a typed handle, and `ui[handle]` reaches the widget behind it. Handles are small and `Copy`, so closures can keep as many as they like.
+
+The `scene!` macro describes a whole tree. Widgets get their settings as fields, and an iterator after `..` adds one child per item:
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, recent: &[&str]) {
+    let root = ui.root();
+    let form = ui.add(root, scene! {
+        VBoxContainer {
+            Label { text: "Open a project", variation: "heading" }
+            LineEdit { name: "Path", placeholder: "Folder" }
+            ..recent.iter().map(|r| scene! { Button { text: *r, variation: "flat" } }),
+            HBoxContainer {
+                align: Align::End,
+                Button { name: "Open", text: "Open", variation: "primary" }
+            }
+        }
+    });
+
+    let path: Handle<LineEdit> = ui.get(form, "Path");
+    let open: Handle<Button> = ui.get(form, "Open");
+    ui.connect(open, Button::PRESSED, move |ui, _| println!("{}", ui[path].get_text()));
+}
+```
+
+`ui.get` panics with a clear message if the name or the type is wrong. `ui.find` returns an `Option` instead.
+
+## Layout
+
+Minimum sizes travel up the tree and rectangles come back down. A node never gets less room than it needs, and neither does the window.
+
+| Setting | Meaning |
+| --- | --- |
+| `h`, `v` | Where the node sits in its slot: `Align::Fill` (the default), `Start`, `Center` or `End` |
+| `h_expand`, `v_expand` | The slot takes a share of the spare room |
+| `stretch_ratio` | How big that share is, compared with other expanding siblings |
+| `min_size` | A lower limit on top of what the widget needs |
+| `anchor`, `anchor_margin` | Which edges to stick to, for children of a plain `Control` |
+
+Containers: `HBoxContainer`, `VBoxContainer`, `GridContainer`, `MarginContainer`, `PanelContainer`, `CenterContainer`, `HSplitContainer`, `VSplitContainer`, `ScrollContainer` and `TabContainer`. A `Control` places its children by their anchors.
+
+Widgets: `Label`, `Button`, `CheckBox`, `Switch`, `OptionButton`, `LineEdit`, `TextEdit`, `SpinBox`, `HSlider`, `VSlider`, `ProgressBar`, `ItemList`, `TextureRect`, `ColorRect`, `HSeparator` and `VSeparator`.
+
+## Signals, state and timers
+
+A signal belongs to a widget type, so the compiler checks what its handler receives. Handlers run after the event that caused them has finished, and may change anything, including removing the widget that sent the signal. Setting a value from code never sends a signal, so two widgets can keep each other up to date without looping.
+
+Keep your program's data in the `Ui` and reach it from any handler:
+
+```rust
+use std::time::Duration;
+use pleach::prelude::*;
+
+struct Document { name: String, saved: bool }
+
+fn build(ui: &mut Ui) {
+    ui.insert_state(Document { name: "Untitled".into(), saved: true });
+    let root = ui.root();
+    let title = ui.add(root, LineEdit::new("Untitled"));
+
+    ui.connect(title, LineEdit::TEXT_CHANGED, |ui, text| {
+        let doc = ui.state_mut::<Document>();
+        doc.name = text;
+        doc.saved = false;
+    });
+
+    // Autosave. Returning true keeps the timer going.
+    ui.every(Duration::from_secs(30), |ui| {
+        ui.state_mut::<Document>().saved = true;
+        true
+    });
+}
+```
+
+The window is only redrawn when something changes, and the program sleeps the rest of the time.
+
+## Themes
+
+`Theme::ledger()` is the default. `petrol()`, `brick()` and `pebble()` look quite different from it. All of them have a light and a dark palette and follow the desktop unless you choose a mode.
+
+```rust
+use pleach::prelude::*;
+
+let theme = Theme::ledger()
+    .accent(Color::hex(0x2f4fc0))
+    .mode(ColorMode::Dark)
+    .corner_radius(4.0)
+    .font("Noto Sans", 15.0)
+    .variation("danger", |theme, part, _, style| {
+        if part == Part::Button {
+            style.text = theme.palette.accent;
+        }
+    });
+```
+
+Pass it to `App::theme`, or to `ui.set_theme` while running. `ui.set_theme_for` covers one part of the tree. A node picks a variation by name with `variation`: `primary` and `flat` for buttons, and `heading` and `muted` for labels, are built in. For a one-off change, set `style` on the node.
+
+The default font is Atkinson Hyperlegible Next, which is included. Characters it lacks come from the fonts installed on the system.
+
+## Your own widgets
+
+Implement `Widget`. Every method has a default, so a widget can be as small as this:
+
+```rust
+use pleach::prelude::*;
+
+/// Five squares to rate something with.
+#[derive(Default)]
+struct Rating { value: usize }
+
+impl Rating {
+    const CHANGED: Signal<Rating, usize> = Signal::new("changed");
+
+    fn square(rect: Rect, i: usize) -> Rect {
+        Rect::new(rect.x + i as f32 * 24.0, rect.y, 20.0, 20.0)
+    }
+}
+
+impl Widget for Rating {
+    fn min_size(&mut self, _: &mut Cx) -> Vec2 {
+        vec2(116.0, 20.0)
+    }
+
+    fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
+        for i in 0..5 {
+            let style = cx.style(Part::Check, State { on: i < self.value, ..cx.state() });
+            p.style(Self::square(cx.rect(), i), &style);
+        }
+    }
+
+    fn event(&mut self, cx: &mut Cx, event: &Event) -> bool {
+        let Event::Press { pos, .. } = event else { return false };
+        let Some(i) = (0..5).find(|i| Self::square(cx.rect(), *i).contains(*pos)) else { return false };
+        self.value = i + 1;
+        cx.emit(Self::CHANGED, self.value);
+        cx.redraw();
+        true
+    }
+}
+```
+
+It can now go anywhere a built-in widget can, with the same settings: `ui.add(root, Rating::default().h(Align::Center).tooltip("Your rating"))`. A container is a widget that also implements `arrange` and gives each child a rectangle with `cx.place_in`.
+
+## Testing an interface
+
+`testing::Harness` runs an interface without a window or a graphics driver. It has its own clock, so tests with timers are instant.
+
+```rust
+use pleach::{prelude::*, testing::Harness};
+
+let mut t = Harness::new(400.0, 300.0);
+let root = t.ui.root();
+let check = t.ui.add(root, CheckBox::new("Remember me"));
+t.click(check);
+assert!(t.ui[check].get_on());
+```
+
+`render::Headless` draws the same `Ui` into an image, for comparing screenshots. It needs EGL, so it is not available on macOS.
+
+## If you know Godot
+
+| Godot | Pleach |
+| --- | --- |
+| `size_flags_horizontal`: Fill, Shrink Begin, Center, End | `h`: `Align::Fill`, `Start`, `Center`, `End` |
+| Expand, `size_flags_stretch_ratio` | `h_expand`, `v_expand`, `stretch_ratio` |
+| `custom_minimum_size` | `min_size` |
+| Anchor presets | `anchor`, `anchor_margin` |
+| `$Path`, `%Name` | `ui.get(scope, "Name")` |
+| `button.pressed.connect(f)` | `ui.connect(button, Button::PRESSED, f)` |
+| `theme_type_variation` | `variation` |
+| Theme overrides | `style` |
+| `_draw`, `_gui_input`, `_get_minimum_size` | `draw`, `event`, `min_size` |
+| `accept_event()` | Return `true` from `event` |
+| `mouse_filter = Ignore` | `catches_mouse` returns `false` |
+| `queue_free()` | `ui.remove(node)` |
+| `Timer` | `ui.after`, `ui.every` |
+
+## Limits
+
+- Tested on Linux, with X11 and Wayland. It compiles for Windows and macOS, but has not been run there.
+- One window per application. Menus and tooltips are drawn inside it, so they cannot reach past its edge.
+- No screen reader support, right-to-left editing or animation.
+
+## Development
+
+```text
+cargo test                                          everything
+PLEACH_SHOTS=/some/folder cargo test --test render  also saves pictures of the examples
+```
+
+The drawing tests need a driver with EGL and skip themselves without one. The included font is under the SIL Open Font License, in `assets/fonts/OFL.txt`.

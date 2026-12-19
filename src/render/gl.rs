@@ -1,0 +1,488 @@
+//! The OpenGL 3.3 renderer.
+//!
+//! Every shape is one instance of the same quad, and one fragment shader draws all kinds. A frame
+//! is usually a single draw call; only switching between application images starts another.
+
+use std::{collections::HashMap, ops::Range, rc::Weak};
+
+use bytemuck::{Pod, Zeroable};
+use cosmic_text::{CacheKey, SwashCache, SwashContent};
+use glow::HasContext;
+
+use crate::{
+    draw::{DrawList, Shape, Texture, TextureData},
+    geom::{Color, Rect, Vec2},
+    render::atlas::Shelves,
+    text::TextSystem,
+};
+
+const VERTEX: &str = r#"#version 330 core
+layout(location = 0) in vec4 a_rect;
+layout(location = 1) in vec4 a_aux;
+layout(location = 2) in vec4 a_radii;
+layout(location = 3) in vec4 a_params;
+layout(location = 4) in vec4 a_clip;
+layout(location = 5) in vec4 a_fill;
+layout(location = 6) in vec4 a_border;
+uniform vec2 u_size;
+out vec2 v_pos;
+out vec2 v_uv;
+flat out vec4 v_rect, v_aux, v_radii, v_params, v_clip, v_fill, v_border;
+
+void main() {
+    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+    int kind = int(a_params.z);
+    // Room for soft edges. Glyphs and images cover their rectangle exactly.
+    float pad = kind == 2 || kind == 3 || kind == 5 ? 0.0 : 1.0 + a_params.y * 1.5;
+    v_pos = a_rect.xy - pad + corner * (a_rect.zw + 2.0 * pad);
+    v_uv = mix(a_aux.xy, a_aux.zw, corner);
+    v_rect = a_rect; v_aux = a_aux; v_radii = a_radii; v_params = a_params;
+    v_clip = a_clip; v_fill = a_fill; v_border = a_border;
+    gl_Position = vec4((v_pos / u_size * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0);
+}
+"#;
+
+const FRAGMENT: &str = r#"#version 330 core
+in vec2 v_pos;
+in vec2 v_uv;
+flat in vec4 v_rect, v_aux, v_radii, v_params, v_clip, v_fill, v_border;
+uniform sampler2D u_atlas;
+uniform sampler2D u_image;
+out vec4 color;
+
+vec4 premul(vec4 c) { return vec4(c.rgb * c.a, c.a); }
+
+// Signed distance to a rounded box. Radii run clockwise from the top left.
+float box(vec2 p, vec2 half_size, vec4 radii) {
+    vec2 side = p.x < 0.0 ? radii.xw : radii.yz;
+    float r = min(p.y < 0.0 ? side.x : side.y, min(half_size.x, half_size.y));
+    vec2 q = abs(p) - half_size + r;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+
+void main() {
+    if (any(lessThan(v_pos, v_clip.xy)) || any(greaterThanEqual(v_pos, v_clip.zw))) discard;
+    vec2 half_size = v_rect.zw * 0.5;
+    vec2 p = v_pos - v_rect.xy - half_size;
+    int kind = int(v_params.z);
+    if (kind == 0) {
+        float d = box(p, half_size, v_radii);
+        vec4 c = premul(v_fill);
+        if (v_params.x > 0.0) c = mix(c, premul(v_border), clamp(d + v_params.x + 0.5, 0.0, 1.0));
+        color = c * clamp(0.5 - d, 0.0, 1.0);
+    } else if (kind == 1) {
+        float d = box(p, half_size, v_radii);
+        float t = 1.0 - smoothstep(-v_params.y, v_params.y * 1.5, d);
+        color = premul(v_fill) * t * t;
+    } else if (kind == 2) {
+        color = premul(v_fill) * texture(u_atlas, v_uv).a;
+    } else if (kind == 3) {
+        color = premul(texture(u_atlas, v_uv)) * v_fill.a;
+    } else if (kind == 4) {
+        vec2 a = v_pos - v_aux.xy, b = v_aux.zw - v_aux.xy;
+        float h = clamp(dot(a, b) / max(dot(b, b), 1e-6), 0.0, 1.0);
+        color = premul(v_fill) * clamp(0.5 + v_params.x * 0.5 - length(a - b * h), 0.0, 1.0);
+    } else {
+        color = premul(texture(u_image, v_uv)) * v_fill.a;
+    }
+}
+"#;
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Box = 0,
+    Shadow = 1,
+    Glyph = 2,
+    ColorGlyph = 3,
+    Line = 4,
+    Image = 5,
+}
+
+/// One quad, in physical pixels.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct Quad {
+    rect: [f32; 4],
+    /// Texture coordinates, or the two ends of a line.
+    aux: [f32; 4],
+    radii: [f32; 4],
+    /// Border or line width, blur, kind, unused.
+    params: [f32; 4],
+    /// Left, top, right, bottom.
+    clip: [f32; 4],
+    fill: [u8; 4],
+    border: [u8; 4],
+}
+
+/// Where a glyph sits in the atlas, and how to position it.
+#[derive(Clone, Copy)]
+struct Glyph {
+    uv: [f32; 4],
+    offset: (i32, i32),
+    size: (u32, u32),
+    color: bool,
+}
+
+struct Image {
+    texture: glow::Texture,
+    owner: Weak<TextureData>,
+}
+
+/// Draws with an OpenGL 3.3 context that you provide and keep current.
+pub struct GlRenderer {
+    gl: glow::Context,
+    program: glow::Program,
+    vao: glow::VertexArray,
+    vbo: glow::Buffer,
+    u_size: Option<glow::UniformLocation>,
+
+    atlas: glow::Texture,
+    atlas_size: u32,
+    shelves: Shelves,
+    glyphs: HashMap<CacheKey, Option<Glyph>>,
+    swash: SwashCache,
+    fonts: u64,
+    /// Set when the atlas filled up in the middle of a frame.
+    overflow: bool,
+
+    images: HashMap<u64, Image>,
+    quads: Vec<Quad>,
+}
+
+fn bytes(c: Color) -> [u8; 4] {
+    [c.r, c.g, c.b, c.a]
+}
+
+fn edges(r: Rect, s: f32) -> [f32; 4] {
+    [r.x * s, r.y * s, r.right() * s, r.bottom() * s].map(f32::round)
+}
+
+impl GlRenderer {
+    /// # Safety
+    ///
+    /// The context must be current on this thread now and whenever the renderer is used or dropped.
+    pub unsafe fn new(gl: glow::Context) -> crate::Result<Self> {
+        unsafe {
+            let program = gl.create_program()?;
+            for (kind, source) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)] {
+                let shader = gl.create_shader(kind)?;
+                gl.shader_source(shader, source);
+                gl.compile_shader(shader);
+                if !gl.get_shader_compile_status(shader) {
+                    return Err(format!("shader error: {}", gl.get_shader_info_log(shader)).into());
+                }
+                gl.attach_shader(program, shader);
+                // Only marked for deletion; it goes away together with the program.
+                gl.delete_shader(shader);
+            }
+            gl.link_program(program);
+            if !gl.get_program_link_status(program) {
+                return Err(format!("shader link error: {}", gl.get_program_info_log(program)).into());
+            }
+            gl.use_program(Some(program));
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_atlas").as_ref(), 0);
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_image").as_ref(), 1);
+
+            let (vao, vbo) = (gl.create_vertex_array()?, gl.create_buffer()?);
+            gl.bind_vertex_array(Some(vao));
+            for i in 0..7 {
+                gl.enable_vertex_attrib_array(i);
+                gl.vertex_attrib_divisor(i, 1);
+            }
+            let u_size = gl.get_uniform_location(program, "u_size");
+            let atlas_size = 1024;
+            let atlas = new_texture(&gl, atlas_size, atlas_size, None, glow::NEAREST)?;
+            Ok(GlRenderer {
+                program,
+                vao,
+                vbo,
+                u_size,
+                atlas,
+                atlas_size,
+                shelves: Shelves::new(atlas_size),
+                glyphs: HashMap::new(),
+                swash: SwashCache::new(),
+                fonts: 0,
+                overflow: false,
+                images: HashMap::new(),
+                quads: Vec::new(),
+                gl,
+            })
+        }
+    }
+
+    pub fn gl(&self) -> &glow::Context {
+        &self.gl
+    }
+
+    /// Draws a frame into the current framebuffer, `size` physical pixels large.
+    pub fn render(&mut self, list: &DrawList, text: &mut TextSystem, size: (u32, u32), scale: f32) {
+        if self.fonts != text.generation {
+            self.fonts = text.generation;
+            self.clear_glyphs(self.atlas_size);
+        }
+        let mut batches = self.build(list, text, scale);
+        // Starting over with an empty or larger atlas makes room for this frame's glyphs.
+        let limit = unsafe { self.gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) }.clamp(1024, 8192) as u32;
+        while self.overflow && self.atlas_size < limit {
+            self.clear_glyphs((self.atlas_size * 2).min(limit));
+            batches = self.build(list, text, scale);
+        }
+        // Glyphs that still do not fit stay invisible for this frame.
+        if self.overflow {
+            self.clear_glyphs(self.atlas_size);
+        }
+        unsafe { self.draw(&batches, size) };
+        let gl = &self.gl;
+        self.images.retain(|_, i| {
+            let used = i.owner.strong_count() > 0;
+            if !used {
+                unsafe { gl.delete_texture(i.texture) };
+            }
+            used
+        });
+    }
+
+    unsafe fn draw(&self, batches: &[(Option<u64>, Range<usize>)], size: (u32, u32)) {
+        let gl = &self.gl;
+        unsafe {
+            gl.viewport(0, 0, size.0 as i32, size.1 as i32);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.disable(glow::DEPTH_TEST);
+            gl.disable(glow::CULL_FACE);
+            gl.disable(glow::FRAMEBUFFER_SRGB);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.use_program(Some(self.program));
+            gl.uniform_2_f32(self.u_size.as_ref(), size.0 as f32, size.1 as f32);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
+            gl.bind_vertex_array(Some(self.vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&self.quads), glow::STREAM_DRAW);
+            gl.active_texture(glow::TEXTURE1);
+            for (image, range) in batches {
+                let texture = image.and_then(|id| self.images.get(&id)).map(|i| i.texture);
+                gl.bind_texture(glow::TEXTURE_2D, texture);
+                // OpenGL 3.3 cannot start at an instance, so the attributes move instead.
+                let stride = size_of::<Quad>();
+                let base = range.start * stride;
+                for i in 0..5 {
+                    gl.vertex_attrib_pointer_f32(
+                        i as u32,
+                        4,
+                        glow::FLOAT,
+                        false,
+                        stride as i32,
+                        (base + i * 16) as i32,
+                    );
+                }
+                for i in 0..2 {
+                    let at = (base + 80 + i * 4) as i32;
+                    gl.vertex_attrib_pointer_f32(5 + i as u32, 4, glow::UNSIGNED_BYTE, true, stride as i32, at);
+                }
+                gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, range.len() as i32);
+            }
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_vertex_array(None);
+        }
+    }
+
+    /// Fills `quads` and splits them wherever the bound image changes.
+    fn build(&mut self, list: &DrawList, text: &mut TextSystem, s: f32) -> Vec<(Option<u64>, Range<usize>)> {
+        self.quads.clear();
+        self.overflow = false;
+        let mut batches: Vec<(Option<u64>, Range<usize>)> = vec![(None, 0..0)];
+        for item in &list.items {
+            let clip = edges(item.clip, s);
+            let quad = |kind: Kind, rect: Rect, fill: Color| Quad {
+                rect: [rect.x * s, rect.y * s, rect.w * s, rect.h * s],
+                params: [0.0, 0.0, kind as u32 as f32, 0.0],
+                clip,
+                fill: bytes(fill),
+                ..Quad::default()
+            };
+            match &item.shape {
+                Shape::Box { rect, radii, fill, border, border_width } => {
+                    let mut q = quad(Kind::Box, *rect, *fill);
+                    q.radii = radii.map(|r| r * s);
+                    q.params[0] = (border_width * s).round();
+                    q.border = bytes(*border);
+                    self.quads.push(q);
+                }
+                Shape::Shadow { rect, radius, blur, color } => {
+                    let mut q = quad(Kind::Shadow, *rect, *color);
+                    q.radii = [radius * s; 4];
+                    q.params[1] = blur * s;
+                    self.quads.push(q);
+                }
+                Shape::Line { from, to, width, color } => {
+                    let half = width / 2.0;
+                    let (a, b) = (from.min(*to), from.max(*to));
+                    let rect = Rect::new(a.x - half, a.y - half, b.x - a.x + width, b.y - a.y + width);
+                    let mut q = quad(Kind::Line, rect, *color);
+                    q.aux = [from.x * s, from.y * s, to.x * s, to.y * s];
+                    q.params[0] = width * s;
+                    self.quads.push(q);
+                }
+                Shape::Image { rect, texture, uv, alpha } => {
+                    let id = texture.0.id;
+                    self.upload(texture);
+                    let last = batches.last_mut().expect("starts with one");
+                    if last.0.is_some_and(|i| i != id) {
+                        last.1.end = self.quads.len();
+                        batches.push((None, self.quads.len()..0));
+                    }
+                    batches.last_mut().expect("just pushed").0 = Some(id);
+                    let mut q = quad(Kind::Image, *rect, Color::WHITE.fade(*alpha));
+                    q.aux = [uv.x, uv.y, uv.right(), uv.bottom()];
+                    self.quads.push(q);
+                }
+                Shape::Text { layout, pos, color } => {
+                    for run in layout.buffer.layout_runs() {
+                        let (top, bottom) = (pos.y + run.line_top, pos.y + run.line_top + run.line_height);
+                        if bottom < item.clip.y || top > item.clip.bottom() {
+                            continue;
+                        }
+                        let origin = Vec2::new(pos.x * s, ((pos.y + run.line_y) * s).round());
+                        for g in run.glyphs {
+                            let g = g.physical((origin.x, origin.y), s);
+                            let Some(glyph) = self.glyph(text, g.cache_key) else { continue };
+                            let (x, y) = (g.x + glyph.offset.0, g.y - glyph.offset.1);
+                            let kind = if glyph.color { Kind::ColorGlyph } else { Kind::Glyph };
+                            self.quads.push(Quad {
+                                rect: [x as f32, y as f32, glyph.size.0 as f32, glyph.size.1 as f32],
+                                aux: glyph.uv,
+                                params: [0.0, 0.0, kind as u32 as f32, 0.0],
+                                clip,
+                                fill: bytes(*color),
+                                ..Quad::default()
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        batches.last_mut().expect("starts with one").1.end = self.quads.len();
+        batches
+    }
+
+    fn glyph(&mut self, text: &mut TextSystem, key: CacheKey) -> Option<Glyph> {
+        if let Some(g) = self.glyphs.get(&key) {
+            return *g;
+        }
+        let image = self.swash.get_image_uncached(&mut text.fonts, key);
+        let glyph = image.filter(|i| i.placement.width > 0 && i.placement.height > 0).and_then(|i| {
+            let (w, h) = (i.placement.width, i.placement.height);
+            let Some((x, y)) = self.shelves.add(w, h) else {
+                self.overflow = true;
+                return None;
+            };
+            let rgba: Vec<u8> = match i.content {
+                SwashContent::Mask => i.data.iter().flat_map(|a| [255, 255, 255, *a]).collect(),
+                SwashContent::Color => i.data,
+                SwashContent::SubpixelMask => {
+                    i.data.as_chunks::<4>().0.iter().flat_map(|c| [255, 255, 255, c[1]]).collect()
+                }
+            };
+            unsafe {
+                self.gl.active_texture(glow::TEXTURE0);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
+                self.gl.tex_sub_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    x as i32,
+                    y as i32,
+                    w as i32,
+                    h as i32,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&rgba)),
+                );
+            }
+            let n = self.atlas_size as f32;
+            Some(Glyph {
+                uv: [x as f32 / n, y as f32 / n, (x + w) as f32 / n, (y + h) as f32 / n],
+                offset: (i.placement.left, i.placement.top),
+                size: (w, h),
+                color: matches!(i.content, SwashContent::Color),
+            })
+        });
+        if !self.overflow {
+            self.glyphs.insert(key, glyph);
+        }
+        glyph
+    }
+
+    fn clear_glyphs(&mut self, size: u32) {
+        self.glyphs.clear();
+        self.shelves = Shelves::new(size);
+        if size != self.atlas_size {
+            unsafe {
+                if let Ok(t) = new_texture(&self.gl, size, size, None, glow::NEAREST) {
+                    self.gl.delete_texture(self.atlas);
+                    self.atlas = t;
+                }
+            }
+            self.atlas_size = size;
+        }
+    }
+
+    fn upload(&mut self, t: &Texture) {
+        let d = &t.0;
+        if !self.images.contains_key(&d.id) {
+            let filter = if d.pixelated { glow::NEAREST } else { glow::LINEAR };
+            if let Ok(texture) = unsafe { new_texture(&self.gl, d.width, d.height, Some(&d.rgba), filter) } {
+                self.images.insert(d.id, Image { texture, owner: std::rc::Rc::downgrade(d) });
+            }
+        }
+    }
+}
+
+impl Drop for GlRenderer {
+    fn drop(&mut self) {
+        unsafe {
+            self.gl.delete_program(self.program);
+            self.gl.delete_vertex_array(self.vao);
+            self.gl.delete_buffer(self.vbo);
+            self.gl.delete_texture(self.atlas);
+            self.images.values().for_each(|i| self.gl.delete_texture(i.texture));
+        }
+    }
+}
+
+unsafe fn new_texture(
+    gl: &glow::Context,
+    w: u32,
+    h: u32,
+    rgba: Option<&[u8]>,
+    filter: u32,
+) -> Result<glow::Texture, String> {
+    unsafe {
+        let t = gl.create_texture()?;
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(t));
+        for (name, value) in [
+            (glow::TEXTURE_MIN_FILTER, filter),
+            (glow::TEXTURE_MAG_FILTER, filter),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
+        }
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            w as i32,
+            h as i32,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(rgba),
+        );
+        Ok(t)
+    }
+}

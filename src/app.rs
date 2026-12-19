@@ -1,0 +1,397 @@
+//! Opening a window and running the event loop.
+
+use std::{num::NonZeroU32, path::PathBuf, time::Instant};
+
+use glutin::{
+    config::ConfigTemplateBuilder,
+    context::{ContextApi, ContextAttributesBuilder, GlProfile, PossiblyCurrentContext, Version},
+    display::GetGlDisplay,
+    prelude::*,
+    surface::{Surface, SwapInterval, WindowSurface},
+};
+use glutin_winit::{DisplayBuilder, GlWindow};
+use winit::{
+    application::ApplicationHandler,
+    dpi::{LogicalPosition, LogicalSize},
+    event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::{self, NamedKey, PhysicalKey},
+    raw_window_handle::HasWindowHandle,
+    window::{CursorIcon, Window, WindowId},
+};
+
+use crate::{
+    geom::{Color, Vec2, vec2},
+    render::GlRenderer,
+    theme::Theme,
+    ui::{Clipboard, Input, Ui},
+    widget::{Cursor, Key, KeyPress, Mods, MouseButton},
+};
+
+/// How far one notch of a mouse wheel scrolls.
+const WHEEL_STEP: f32 = 48.0;
+
+/// An application with one window.
+///
+/// ```no_run
+/// use pleach::prelude::*;
+///
+/// fn main() -> pleach::Result {
+///     App::new("Hello").size(400, 200).run(|ui| {
+///         let root = ui.root();
+///         ui.add(root, Label::new("Hello"));
+///     })
+/// }
+/// ```
+pub struct App {
+    title: String,
+    size: Vec2,
+    theme: Theme,
+}
+
+impl App {
+    pub fn new(title: impl Into<String>) -> Self {
+        App { title: title.into(), size: vec2(800.0, 600.0), theme: Theme::default() }
+    }
+
+    /// The initial size. The window never gets smaller than its content needs.
+    pub fn size(mut self, width: u32, height: u32) -> Self {
+        self.size = vec2(width as f32, height as f32);
+        self
+    }
+
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    /// Builds the interface with `build`, then runs until the window closes.
+    pub fn run(self, build: impl FnOnce(&mut Ui)) -> crate::Result {
+        let event_loop = EventLoop::new()?;
+        let mut ui = Ui::new();
+        ui.set_clipboard(SystemClipboard(arboard::Clipboard::new().ok()));
+        ui.set_system_dark(desktop_is_dark());
+        ui.set_theme(self.theme);
+        ui.resize(self.size, 1.0);
+        build(&mut ui);
+        if ui.quit {
+            return Ok(());
+        }
+        let title = ui.title.take().unwrap_or(self.title);
+        let mut runner = Runner {
+            ui,
+            title,
+            size: self.size,
+            screen: None,
+            error: None,
+            cursor: Cursor::Arrow,
+            min: Vec2::ZERO,
+            typing: false,
+        };
+        event_loop.run_app(&mut runner)?;
+        runner.error.map_or(Ok(()), Err)
+    }
+}
+
+/// The window and everything needed to draw in it. Fields are dropped top to bottom.
+struct Screen {
+    renderer: GlRenderer,
+    surface: Surface<WindowSurface>,
+    context: PossiblyCurrentContext,
+    window: Window,
+}
+
+impl Screen {
+    fn open(event_loop: &ActiveEventLoop, title: &str, size: Vec2, min: Vec2) -> crate::Result<Self> {
+        let attributes = Window::default_attributes()
+            .with_title(title)
+            .with_inner_size(LogicalSize::new(size.x, size.y))
+            .with_min_inner_size(LogicalSize::new(min.x, min.y))
+            // Shown after the first frame is ready, so it never flashes empty.
+            .with_visible(false);
+        let (window, config) = DisplayBuilder::new().with_window_attributes(Some(attributes)).build(
+            event_loop,
+            ConfigTemplateBuilder::new(),
+            // Shapes are antialiased by the shader, so multisampling would only cost time.
+            |configs| configs.min_by_key(|c| c.num_samples()).expect("the driver offers no OpenGL config"),
+        )?;
+        let window = window.ok_or("no window was created")?;
+        let display = config.display();
+        let attributes = ContextAttributesBuilder::new()
+            .with_profile(GlProfile::Core)
+            .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
+            .build(Some(window.window_handle()?.as_raw()));
+        unsafe {
+            let context = display.create_context(&config, &attributes)?;
+            let surface =
+                display.create_window_surface(&config, &window.build_surface_attributes(Default::default())?)?;
+            let context = context.make_current(&surface)?;
+            // Not every driver supports this, and nothing breaks without it.
+            surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN)).ok();
+            let gl = glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s).cast());
+            Ok(Screen { renderer: GlRenderer::new(gl)?, surface, context, window })
+        }
+    }
+}
+
+struct Runner {
+    ui: Ui,
+    title: String,
+    size: Vec2,
+    screen: Option<Screen>,
+    error: Option<crate::Error>,
+    cursor: Cursor,
+    min: Vec2,
+    typing: bool,
+}
+
+impl Runner {
+    fn fail(&mut self, event_loop: &ActiveEventLoop, e: crate::Error) {
+        self.error.get_or_insert(e);
+        event_loop.exit();
+    }
+
+    fn resized(&mut self) {
+        if let Some(s) = &self.screen {
+            let (size, scale) = (s.window.inner_size(), s.window.scale_factor() as f32);
+            if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
+                s.surface.resize(&s.context, w, h);
+                self.ui.resize(vec2(size.width as f32, size.height as f32) * (1.0 / scale), scale);
+            }
+        }
+    }
+
+    fn draw(&mut self) -> crate::Result {
+        let Some(s) = &mut self.screen else { return Ok(()) };
+        let size = s.window.inner_size();
+        if size.width > 0 && size.height > 0 {
+            let list = self.ui.paint();
+            s.renderer.render(&list, &mut self.ui.text, (size.width, size.height), s.window.scale_factor() as f32);
+            s.window.pre_present_notify();
+            s.surface.swap_buffers(&s.context)?;
+        }
+        Ok(())
+    }
+
+    /// Carries changes made by the interface over to the window.
+    fn sync(&mut self, event_loop: &ActiveEventLoop) {
+        if self.ui.quit {
+            return event_loop.exit();
+        }
+        let Some(s) = &self.screen else { return };
+        if let Some(t) = self.ui.title.take() {
+            s.window.set_title(&t);
+        }
+        let min = self.ui.min_size();
+        if min != self.min {
+            self.min = min;
+            s.window.set_min_inner_size(Some(LogicalSize::new(min.x, min.y)));
+        }
+        let cursor = self.ui.cursor();
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            s.window.set_cursor(match cursor {
+                Cursor::Arrow => CursorIcon::Default,
+                Cursor::Hand => CursorIcon::Pointer,
+                Cursor::Text => CursorIcon::Text,
+                Cursor::ResizeH => CursorIcon::ColResize,
+                Cursor::ResizeV => CursorIcon::RowResize,
+            });
+        }
+        let caret = self.ui.text_caret();
+        if caret.is_some() != self.typing {
+            self.typing = caret.is_some();
+            s.window.set_ime_allowed(self.typing);
+        }
+        if let Some(c) = caret {
+            s.window.set_ime_cursor_area(LogicalPosition::new(c.x, c.y), LogicalSize::new(c.w, c.h));
+        }
+        if self.ui.needs_redraw() {
+            s.window.request_redraw();
+        }
+    }
+}
+
+impl ApplicationHandler for Runner {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.screen.is_some() {
+            return;
+        }
+        self.min = self.ui.min_size();
+        match Screen::open(event_loop, &self.title, self.size.max(self.min), self.min) {
+            Ok(s) => {
+                if let Some(t) = s.window.theme() {
+                    self.ui.set_system_dark(t == winit::window::Theme::Dark);
+                }
+                self.screen = Some(s);
+                self.resized();
+                if let Err(e) = self.draw() {
+                    return self.fail(event_loop, e);
+                }
+                if let Some(s) = &self.screen {
+                    s.window.set_visible(true);
+                    s.window.request_redraw();
+                }
+            }
+            Err(e) => self.fail(event_loop, e),
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let scale = self.ui.scale();
+        self.ui.tick(Instant::now());
+        match event {
+            WindowEvent::CloseRequested => return event_loop.exit(),
+            WindowEvent::RedrawRequested => {
+                if let Err(e) = self.draw() {
+                    self.fail(event_loop, e);
+                }
+                return;
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resized(),
+            WindowEvent::ThemeChanged(t) => self.ui.set_system_dark(t == winit::window::Theme::Dark),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.ui.input(Input::PointerMoved(vec2(position.x as f32 / scale, position.y as f32 / scale)));
+            }
+            WindowEvent::CursorLeft { .. } => self.ui.input(Input::PointerLeft),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    winit::event::MouseButton::Left => MouseButton::Left,
+                    winit::event::MouseButton::Right => MouseButton::Right,
+                    winit::event::MouseButton::Middle => MouseButton::Middle,
+                    _ => return,
+                };
+                self.ui.input(if state.is_pressed() { Input::Pressed(button) } else { Input::Released(button) });
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.ui.input(Input::Scrolled(match delta {
+                    MouseScrollDelta::LineDelta(x, y) => vec2(x, y) * -WHEEL_STEP,
+                    MouseScrollDelta::PixelDelta(p) => vec2(p.x as f32, p.y as f32) * (-1.0 / scale),
+                }));
+            }
+            WindowEvent::ModifiersChanged(m) => self.ui.input(Input::Mods(mods(m.state()))),
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
+                let k = key_press(&event, self.ui.mods());
+                self.ui.input(Input::Key(k));
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => self.ui.input(Input::Text(text)),
+            _ => return,
+        }
+        self.sync(event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.ui.tick(Instant::now());
+        self.sync(event_loop);
+        event_loop.set_control_flow(self.ui.next_tick().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+fn mods(m: keyboard::ModifiersState) -> Mods {
+    let ctrl = if cfg!(target_os = "macos") { m.super_key() } else { m.control_key() };
+    Mods { shift: m.shift_key(), ctrl, alt: m.alt_key() }
+}
+
+fn key_press(e: &KeyEvent, mods: Mods) -> KeyPress {
+    let key = match &e.logical_key {
+        keyboard::Key::Named(n) => match n {
+            NamedKey::Space => Key::Space,
+            NamedKey::Enter => Key::Enter,
+            NamedKey::Escape => Key::Escape,
+            NamedKey::Tab => Key::Tab,
+            NamedKey::Backspace => Key::Backspace,
+            NamedKey::Delete => Key::Delete,
+            NamedKey::ArrowLeft => Key::Left,
+            NamedKey::ArrowRight => Key::Right,
+            NamedKey::ArrowUp => Key::Up,
+            NamedKey::ArrowDown => Key::Down,
+            NamedKey::Home => Key::Home,
+            NamedKey::End => Key::End,
+            NamedKey::PageUp => Key::PageUp,
+            NamedKey::PageDown => Key::PageDown,
+            n => format!("{n:?}").strip_prefix('F').and_then(|d| d.parse().ok()).map_or(Key::Other, Key::F),
+        },
+        keyboard::Key::Character(c) => {
+            let c = c.chars().next().map_or('\0', |c| c.to_lowercase().next().unwrap_or(c));
+            Key::Char(if mods.ctrl && !c.is_ascii() { latin_letter(e).unwrap_or(c) } else { c })
+        }
+        _ => Key::Other,
+    };
+    KeyPress { key, mods, text: e.text.as_ref().map(ToString::to_string), repeat: e.repeat }
+}
+
+/// The letter printed on the key of a Latin keyboard, so Ctrl+C works on layouts without a C.
+fn latin_letter(e: &KeyEvent) -> Option<char> {
+    let PhysicalKey::Code(code) = e.physical_key else { return None };
+    format!("{code:?}").strip_prefix("Key")?.chars().next().map(|c| c.to_ascii_lowercase())
+}
+
+struct SystemClipboard(Option<arboard::Clipboard>);
+
+impl Clipboard for SystemClipboard {
+    fn get(&mut self) -> Option<String> {
+        self.0.as_mut()?.get_text().ok()
+    }
+
+    fn set(&mut self, text: &str) {
+        if let Some(c) = &mut self.0 {
+            // There is nobody to report a failed copy to, and the next one may work.
+            c.set_text(text).ok();
+        }
+    }
+}
+
+/// Reads the colour scheme from the settings of KDE or GTK, since X11 has no way to ask for it.
+/// Platforms that do have one override this once the window is open.
+fn desktop_is_dark() -> bool {
+    let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))
+    else {
+        return false;
+    };
+    let read = |file: &str| std::fs::read_to_string(config.join(file)).unwrap_or_default();
+    let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
+    if kde { kde_is_dark(&read("kdeglobals")) } else { gtk_is_dark(&read("gtk-3.0/settings.ini")) }
+}
+
+fn ini_value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
+    text.lines()
+        .map(str::trim)
+        .skip_while(|l| *l != section)
+        .skip(1)
+        .take_while(|l| !l.starts_with('['))
+        .find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('='))
+        .map(str::trim)
+}
+
+fn kde_is_dark(text: &str) -> bool {
+    if let Some(v) = ini_value(text, "[Colors:Window]", "BackgroundNormal") {
+        let rgb: Vec<u8> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        if let [r, g, b, ..] = rgb[..] {
+            return Color::rgb(r, g, b).luminance() < 0.2;
+        }
+    }
+    ini_value(text, "[General]", "ColorScheme").is_some_and(|s| s.to_lowercase().contains("dark"))
+}
+
+fn gtk_is_dark(text: &str) -> bool {
+    let get = |k| ini_value(text, "[Settings]", k).unwrap_or_default().to_lowercase();
+    matches!(get("gtk-application-prefer-dark-theme").as_str(), "1" | "true") || get("gtk-theme-name").contains("dark")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_desktop_colour_scheme() {
+        assert!(kde_is_dark("[Colors:Window]\nBackgroundNormal=32,35,38\n"));
+        assert!(!kde_is_dark("[Colors:Window]\nBackgroundNormal=239,240,241\n[General]\nColorScheme=BreezeDark\n"));
+        assert!(kde_is_dark("[General]\nColorScheme=BreezeDark\n"));
+        assert!(!kde_is_dark(""));
+        assert!(gtk_is_dark("[Settings]\ngtk-application-prefer-dark-theme = true"));
+        assert!(gtk_is_dark("[Settings]\ngtk-theme-name=Adwaita-dark"));
+        assert!(!gtk_is_dark("[Settings]\ngtk-theme-name=Adwaita"));
+    }
+}

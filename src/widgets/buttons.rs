@@ -1,0 +1,242 @@
+//! Buttons of every kind.
+
+use crate::{
+    cx::Cx,
+    draw::Painter,
+    geom::{Color, Rect, Vec2, vec2},
+    layout::Align,
+    signal::Signal,
+    theme::{Part, State},
+    ui::Ui,
+    widget::{Cursor, Event, Handle, Key, MouseButton, Widget},
+    widgets::{PopupMenu, activates, settings},
+};
+
+/// Turns presses and keys into clicks. Returns (event used, clicked).
+fn click(down: &mut bool, cx: &mut Cx, e: &Event) -> (bool, bool) {
+    match e {
+        Event::Press { button: MouseButton::Left, .. } => {
+            *down = true;
+            cx.redraw();
+            (true, false)
+        }
+        Event::Release { inside, .. } => {
+            cx.redraw();
+            (true, std::mem::take(down) && *inside)
+        }
+        Event::Key(k) if activates(k) => (true, true),
+        _ => (false, false),
+    }
+}
+
+/// Runs something when clicked. Variations: `primary`, `flat`.
+#[derive(Clone, Debug, Default)]
+pub struct Button {
+    text: String,
+    down: bool,
+}
+
+impl Button {
+    pub const PRESSED: Signal<Button, ()> = Signal::new("pressed");
+
+    pub fn new(text: impl Into<String>) -> Self {
+        Button { text: text.into(), down: false }
+    }
+
+    settings! { into text: String, set_text, get_text; }
+}
+
+impl Widget for Button {
+    fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
+        // Always measured in bold, so changing the variation does not move its neighbours.
+        let s = crate::Style { bold: true, ..cx.style(Part::Button, State::default()) };
+        let (text, t) = (cx.shape(&self.text, &s, None).size(), cx.theme());
+        vec2(text.x + 26.0 + t.border * 2.0, t.control_height.max(text.y))
+    }
+
+    fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
+        let st = cx.state();
+        let s = cx.style(Part::Button, State { pressed: self.down && st.hovered, ..st });
+        p.style(cx.rect(), &s);
+        cx.draw_text(p, &self.text, cx.rect().inset_xy(4.0, 0.0), &s, Align::Center);
+    }
+
+    fn event(&mut self, cx: &mut Cx, e: &Event) -> bool {
+        let (used, clicked) = click(&mut self.down, cx, e);
+        if clicked {
+            cx.emit(Self::PRESSED, ());
+        }
+        used
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, _: &Cx, _: Vec2) -> Cursor {
+        Cursor::Hand
+    }
+}
+
+/// `SWITCH` picks between a check box and a switch; everything else is shared.
+#[derive(Clone, Debug, Default)]
+pub struct Toggle<const SWITCH: bool> {
+    text: String,
+    on: bool,
+    down: bool,
+}
+
+/// A box with a tick.
+pub type CheckBox = Toggle<false>;
+/// A sliding on/off switch.
+pub type Switch = Toggle<true>;
+
+impl<const S: bool> Toggle<S> {
+    /// Sent with the new value when the user changes it.
+    pub const TOGGLED: Signal<Self, bool> = Signal::new("toggled");
+
+    pub fn new(text: impl Into<String>) -> Self {
+        Toggle { text: text.into(), ..Self::default() }
+    }
+
+    settings! {
+        into text: String, set_text, get_text;
+        on: bool, set_on, get_on;
+    }
+
+    const MARK: Vec2 = if S { vec2(36.0, 20.0) } else { vec2(18.0, 18.0) };
+}
+
+impl<const S: bool> Widget for Toggle<S> {
+    fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
+        let s = cx.style(Part::Label, State::default());
+        let text = if self.text.is_empty() { 0.0 } else { cx.shape(&self.text, &s, None).size().x + 10.0 };
+        vec2(Self::MARK.x + text, (cx.theme().control_height - 6.0).max(22.0))
+    }
+
+    fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
+        let (r, st) = (cx.rect(), cx.state());
+        let mut s = cx.style(Part::Check, State { on: self.on, pressed: self.down, ..st });
+        let mark = Rect::new(r.x, r.y + (r.h - Self::MARK.y) / 2.0, Self::MARK.x, Self::MARK.y).snapped(cx.ui.scale());
+        if S {
+            s.radius = (s.radius * 2.0).min(mark.h / 2.0);
+            p.style(mark, &s);
+            let knob = Rect::new(if self.on { mark.right() - 17.0 } else { mark.x + 3.0 }, mark.y + 3.0, 14.0, 14.0);
+            let color = if self.on { s.text } else { cx.theme().palette.edge };
+            p.rounded(knob, [(s.radius - 3.0).max(0.0); 4], color, Color::TRANSPARENT, 0.0);
+        } else {
+            s.radius = s.radius.min(6.0);
+            p.style(mark, &s);
+            if self.on {
+                let at = |x: f32, y: f32| mark.pos() + vec2(x, y);
+                p.polyline(&[at(4.5, 9.5), at(7.7, 12.7), at(13.5, 5.8)], 2.2, s.text);
+            }
+        }
+        let label = cx.style(Part::Label, st);
+        let x = mark.right() + 8.0;
+        cx.draw_text(p, &self.text, Rect::new(x, r.y, r.right() - x, r.h), &label, Align::Start);
+    }
+
+    fn event(&mut self, cx: &mut Cx, e: &Event) -> bool {
+        let (used, clicked) = click(&mut self.down, cx, e);
+        if clicked {
+            self.on = !self.on;
+            cx.redraw();
+            cx.emit(Self::TOGGLED, self.on);
+        }
+        used
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, _: &Cx, _: Vec2) -> Cursor {
+        Cursor::Hand
+    }
+}
+
+/// Shows the current choice and opens a menu with the others.
+#[derive(Clone, Debug, Default)]
+pub struct OptionButton {
+    items: Vec<String>,
+    selected: Option<usize>,
+}
+
+impl OptionButton {
+    /// Sent with the index the user picked.
+    pub const ITEM_SELECTED: Signal<OptionButton, usize> = Signal::new("item_selected");
+
+    /// Starts with the first item selected.
+    pub fn new<T: Into<String>>(items: impl IntoIterator<Item = T>) -> Self {
+        Self::default().items(items).selected(0)
+    }
+
+    pub fn items<T: Into<String>>(mut self, items: impl IntoIterator<Item = T>) -> Self {
+        self.set_items(items);
+        self
+    }
+
+    pub fn set_items<T: Into<String>>(&mut self, items: impl IntoIterator<Item = T>) {
+        self.items = items.into_iter().map(Into::into).collect();
+    }
+
+    pub fn get_items(&self) -> &[String] {
+        &self.items
+    }
+
+    settings! { into selected: Option<usize>, set_selected, get_selected; }
+
+    /// The text of the current choice.
+    pub fn selected_text(&self) -> Option<&str> {
+        self.selected.and_then(|i| self.items.get(i)).map(String::as_str)
+    }
+
+    fn open(&self, cx: &mut Cx) {
+        let me: Handle<OptionButton> = cx.handle();
+        let menu = cx.popup(cx.rect(), PopupMenu::new(self.items.iter().cloned()).current(self.selected));
+        cx.ui.connect(menu, PopupMenu::ITEM_SELECTED, move |ui: &mut Ui, i| {
+            if ui.contains(me) {
+                ui[me].selected = Some(i);
+                ui.emit(me, Self::ITEM_SELECTED, i);
+            }
+        });
+    }
+}
+
+impl Widget for OptionButton {
+    fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
+        let (s, t) = (cx.style(Part::Button, State::default()), cx.theme());
+        let widest = self.items.iter().map(|i| cx.shape(i, &s, None).size().x).fold(0.0, f32::max);
+        vec2(widest + 44.0, t.control_height)
+    }
+
+    fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
+        let (r, s) = (cx.rect(), cx.style(Part::Button, cx.state()));
+        p.style(r, &s);
+        let text = self.selected_text().unwrap_or_default().to_owned();
+        cx.draw_text(p, &text, Rect::new(r.x + 11.0, r.y, r.w - 40.0, r.h), &s, Align::Start);
+        let c = vec2(r.right() - 17.0, r.center().y + 2.0);
+        p.polyline(&[c + vec2(-5.0, -4.0), c + vec2(0.0, 1.0), c + vec2(5.0, -4.0)], 2.0, s.text);
+    }
+
+    fn event(&mut self, cx: &mut Cx, e: &Event) -> bool {
+        let open = match e {
+            Event::Press { button: MouseButton::Left, .. } => true,
+            Event::Key(k) => activates(k) || matches!(k.key, Key::Down | Key::Up),
+            _ => false,
+        };
+        if open && !self.items.is_empty() {
+            self.open(cx);
+        }
+        open
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, _: &Cx, _: Vec2) -> Cursor {
+        Cursor::Hand
+    }
+}

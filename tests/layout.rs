@@ -1,0 +1,175 @@
+//! Exact rectangles for every container.
+
+use pleach::{prelude::*, testing::Harness};
+
+/// A node that only asks for room.
+#[derive(Default)]
+struct Block;
+
+impl Widget for Block {}
+
+fn block(w: f32, h: f32) -> Node<Block> {
+    Block.min_size(vec2(w, h))
+}
+
+fn window(w: f32, h: f32) -> (Harness, NodeId) {
+    let t = Harness::new(w, h);
+    let root = t.ui.root();
+    (t, root)
+}
+
+#[test]
+fn row_gives_spare_room_to_expanding_children_by_ratio() {
+    let (mut t, root) = window(400.0, 100.0);
+    let row = t.ui.add(root, HBoxContainer::new().gap(10.0));
+    let a = t.ui.add(row, block(40.0, 20.0));
+    let b = t.ui.add(row, block(10.0, 20.0).h_expand(true));
+    let c = t.ui.add(row, block(10.0, 20.0).h_expand(true).stretch_ratio(3.0).v(Align::Center));
+    assert_eq!(t.rect(a), Rect::new(0.0, 0.0, 40.0, 100.0));
+    assert_eq!(t.rect(b), Rect::new(50.0, 0.0, 85.0, 100.0));
+    assert_eq!(t.rect(c), Rect::new(145.0, 40.0, 255.0, 20.0));
+}
+
+#[test]
+fn column_alignment_moves_children_that_do_not_expand() {
+    for (align, y) in [(Align::Start, 0.0), (Align::Center, 35.0), (Align::End, 70.0)] {
+        let (mut t, root) = window(100.0, 100.0);
+        let col = t.ui.add(root, VBoxContainer::new().gap(10.0).align(align));
+        let a = t.ui.add(col, block(20.0, 10.0).h(Align::End));
+        let b = t.ui.add(col, block(20.0, 10.0));
+        assert_eq!(t.rect(a), Rect::new(80.0, y, 20.0, 10.0));
+        assert_eq!(t.rect(b), Rect::new(0.0, y + 20.0, 100.0, 10.0));
+    }
+}
+
+#[test]
+fn hidden_children_leave_no_gap() {
+    let (mut t, root) = window(100.0, 100.0);
+    let col = t.ui.add(root, VBoxContainer::new().gap(10.0));
+    let a = t.ui.add(col, block(10.0, 10.0));
+    let b = t.ui.add(col, block(10.0, 10.0));
+    assert_eq!(t.rect(b).y, 20.0);
+    t.ui.hide(a);
+    assert_eq!(t.rect(b).y, 0.0);
+    assert!(!t.ui.is_shown(a));
+    t.ui.show(a);
+    assert_eq!(t.rect(b).y, 20.0);
+}
+
+#[test]
+fn grid_lines_up_columns_and_rows() {
+    let (mut t, root) = window(200.0, 100.0);
+    let grid = t.ui.add(root, GridContainer::new(2).gap(5.0));
+    let ids: Vec<_> = [(30.0, 10.0, false), (20.0, 12.0, true), (45.0, 8.0, false)]
+        .map(|(w, h, e)| t.ui.add(grid, block(w, h).h_expand(e)))
+        .into();
+    assert_eq!(t.rect(ids[0]), Rect::new(0.0, 0.0, 45.0, 12.0));
+    assert_eq!(t.rect(ids[1]), Rect::new(50.0, 0.0, 150.0, 12.0));
+    assert_eq!(t.rect(ids[2]), Rect::new(0.0, 17.0, 45.0, 8.0));
+}
+
+#[test]
+fn margin_panel_and_center_wrap_their_child() {
+    let (mut t, root) = window(200.0, 100.0);
+    let m = t.ui.add(root, MarginContainer::new(10.0));
+    let p = t.ui.add(m, PanelContainer::new().padding(5.0));
+    let c = t.ui.add(p, CenterContainer);
+    let b = t.ui.add(c, block(50.0, 20.0));
+    assert_eq!(t.rect(p), Rect::new(10.0, 10.0, 180.0, 80.0));
+    assert_eq!(t.rect(c), Rect::new(15.0, 15.0, 170.0, 70.0));
+    assert_eq!(t.rect(b), Rect::new(75.0, 40.0, 50.0, 20.0));
+    assert_eq!(t.ui.min_size(), vec2(80.0, 50.0));
+}
+
+#[test]
+fn anchored_children_stick_to_their_edges_on_resize() {
+    let (mut t, root) = window(300.0, 200.0);
+    let hud = t.ui.add(root, Control);
+    let pause = t.ui.add(hud, block(40.0, 20.0).anchor(Anchor::TopRight, 8.0));
+    let bar = t.ui.add(hud, block(40.0, 20.0).anchor(Anchor::BottomWide, 8.0));
+    assert_eq!(t.rect(pause), Rect::new(252.0, 8.0, 40.0, 20.0));
+    assert_eq!(t.rect(bar), Rect::new(8.0, 172.0, 284.0, 20.0));
+    t.ui.resize(vec2(500.0, 400.0), 1.0);
+    assert_eq!(t.rect(pause), Rect::new(452.0, 8.0, 40.0, 20.0));
+    assert_eq!(t.rect(bar), Rect::new(8.0, 372.0, 484.0, 20.0));
+}
+
+#[test]
+fn split_respects_both_minimums_and_can_be_dragged() {
+    let (mut t, root) = window(300.0, 100.0);
+    let s = t.ui.add(root, HSplitContainer::new(100.0));
+    let a = t.ui.add(s, block(50.0, 10.0));
+    let b = t.ui.add(s, block(80.0, 10.0));
+    assert_eq!(t.rect(a), Rect::new(0.0, 0.0, 100.0, 100.0));
+    assert_eq!(t.rect(b), Rect::new(110.0, 0.0, 190.0, 100.0));
+    t.drag(vec2(105.0, 50.0), vec2(155.0, 50.0));
+    assert_eq!(t.rect(a).w, 150.0);
+    t.drag(vec2(155.0, 50.0), vec2(299.0, 50.0));
+    assert_eq!((t.rect(a).w, t.rect(b).w), (210.0, 80.0));
+    // The split remembers where it stopped, so dragging back responds at once.
+    t.drag(vec2(215.0, 50.0), vec2(205.0, 50.0));
+    assert_eq!(t.rect(a).w, 200.0);
+    t.drag(vec2(205.0, 50.0), vec2(0.0, 50.0));
+    assert_eq!(t.rect(a).w, 50.0);
+}
+
+#[test]
+fn wrapping_label_pushes_the_next_child_down() {
+    let (mut t, root) = window(600.0, 400.0);
+    let col = t.ui.add(root, VBoxContainer::new().gap(0.0));
+    let label =
+        t.ui.add(col, Label::new("A long sentence that fits on one line in a wide window only.").autowrap(true));
+    let below = t.ui.add(col, block(10.0, 10.0));
+    let line = t.rect(label).h;
+    assert_eq!(t.rect(below).y, line);
+    t.ui.resize(vec2(150.0, 400.0), 1.0);
+    assert!(t.rect(label).h >= line * 3.0);
+    assert_eq!(t.rect(below).y, t.rect(label).h);
+    t.ui.resize(vec2(600.0, 400.0), 1.0);
+    assert_eq!(t.rect(label).h, line);
+}
+
+#[test]
+fn tabs_show_one_child_and_need_room_for_only_that_one() {
+    let (mut t, root) = window(400.0, 300.0);
+    let tabs = t.ui.add(root, TabContainer::new());
+    let a = t.ui.add(tabs, block(50.0, 40.0).name("A"));
+    let b = t.ui.add(tabs, block(50.0, 90.0).name("B"));
+    let head = t.ui.theme().control_height + t.ui.theme().gap;
+    assert_eq!(t.rect(a), Rect::new(0.0, head, 400.0, 300.0 - head));
+    assert!(!t.ui.is_shown(b));
+    assert_eq!(t.ui.min_size().y, head + 40.0);
+    t.ui[tabs].set_current(1);
+    assert_eq!(t.ui.min_size().y, head + 90.0);
+    assert!(t.ui.is_shown(b) && !t.ui.is_shown(a));
+}
+
+#[test]
+fn scrolled_content_keeps_its_full_height() {
+    let (mut t, root) = window(100.0, 100.0);
+    let s = t.ui.add(root, ScrollContainer::new());
+    let b = t.ui.add(s, block(20.0, 250.0));
+    assert_eq!(t.rect(b), Rect::new(0.0, 0.0, 86.0, 250.0));
+    t.scroll(s, 60.0);
+    assert_eq!(t.rect(b).y, -60.0);
+    t.scroll(s, 500.0);
+    assert_eq!(t.rect(b).y, -150.0);
+    t.ui[s].scroll_to(0.0);
+    assert_eq!(t.rect(b).y, 0.0);
+}
+
+#[test]
+fn rectangles_land_on_whole_pixels_at_any_scale() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let (mut t, root) = window(333.0, 100.0);
+        t.ui.resize(vec2(333.0, 100.0), scale);
+        let row = t.ui.add(root, HBoxContainer::new().gap(3.0));
+        let ids: Vec<_> = (0..7).map(|_| t.ui.add(row, block(1.0, 1.0).h_expand(true))).collect();
+        for id in ids {
+            let r = t.rect(id);
+            for v in [r.x, r.right()] {
+                assert!((v * scale - (v * scale).round()).abs() < 0.01, "{v} at {scale}");
+            }
+        }
+    }
+}

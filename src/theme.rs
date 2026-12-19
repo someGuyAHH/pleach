@@ -1,0 +1,504 @@
+//! Colours, sizes and the styles built from them.
+
+use std::{collections::HashMap, fmt, rc::Rc};
+
+use crate::{
+    geom::Color,
+    text::{DEFAULT_FONT, Font},
+};
+
+/// Whether to use the light or the dark palette.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorMode {
+    /// Match the desktop.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// The shape of ordinary buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonStyle {
+    #[default]
+    Outlined,
+    /// Outlined, with a darker bottom edge.
+    Raised,
+    /// A tinted block without an outline.
+    Filled,
+}
+
+/// The colours a theme resolves to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    /// Window background.
+    pub panel: Color,
+    /// Buttons and panels that sit above the background.
+    pub raised: Color,
+    /// Text fields and lists.
+    pub field: Color,
+    pub ink: Color,
+    pub muted: Color,
+    /// Quiet separators.
+    pub line: Color,
+    /// Outlines of controls.
+    pub edge: Color,
+    pub accent: Color,
+    /// Text on top of the accent colour.
+    pub on_accent: Color,
+}
+
+impl Palette {
+    /// Derives every colour from four base tones and an accent, moving the accent
+    /// until it stands out from the background.
+    fn derive([panel, raised, field, ink]: [Color; 4], accent: Color, dark: bool) -> Self {
+        let (target, away) = if dark { (4.5, Color::WHITE) } else { (3.2, Color::BLACK) };
+        let mut accent = accent;
+        for _ in 0..14 {
+            if accent.contrast(panel) >= target {
+                break;
+            }
+            accent = accent.mix(away, 0.12);
+        }
+        let white = accent.contrast(Color::WHITE);
+        let on_accent =
+            if white >= 4.5 || white >= accent.contrast(Color::BLACK) { Color::WHITE } else { Color::BLACK };
+        Palette {
+            panel,
+            raised,
+            field,
+            ink,
+            accent,
+            on_accent,
+            muted: ink.mix(panel, 0.3),
+            line: panel.mix(ink, 0.16),
+            edge: panel.mix(ink, 0.5),
+        }
+    }
+}
+
+/// What a style is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    Button,
+    /// Text fields, lists and other sunken surfaces.
+    Field,
+    Panel,
+    Popup,
+    Tooltip,
+    /// A row in a list or menu.
+    Item,
+    Label,
+    /// The box of a check box or the body of a switch.
+    Check,
+    /// The empty part of a slider or progress bar.
+    Track,
+    /// The filled part of a slider or progress bar.
+    Progress,
+    /// Slider handles.
+    Thumb,
+    ScrollThumb,
+    Tab,
+}
+
+/// What the user is doing to a widget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+    pub disabled: bool,
+    /// Selected, checked or current.
+    pub on: bool,
+}
+
+/// How to draw one part in one state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub fill: Color,
+    pub border: Color,
+    pub border_width: f32,
+    pub radius: f32,
+    /// Height of the darker strip along the bottom edge.
+    pub lip: f32,
+    pub shadow: Option<Color>,
+    pub text: Color,
+    pub bold: bool,
+    pub font_size: f32,
+}
+
+/// Per-node changes applied on top of the theme. Unset fields keep the theme's value.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StyleOverride {
+    pub fill: Option<Color>,
+    pub border: Option<Color>,
+    pub border_width: Option<f32>,
+    pub radius: Option<f32>,
+    pub text: Option<Color>,
+    pub bold: Option<bool>,
+    pub font_size: Option<f32>,
+}
+
+impl StyleOverride {
+    pub(crate) fn apply(&self, s: &mut Style) {
+        s.fill = self.fill.unwrap_or(s.fill);
+        s.border = self.border.unwrap_or(s.border);
+        s.border_width = self.border_width.unwrap_or(s.border_width);
+        s.radius = self.radius.unwrap_or(s.radius);
+        s.text = self.text.unwrap_or(s.text);
+        s.bold = self.bold.unwrap_or(s.bold);
+        s.font_size = self.font_size.unwrap_or(s.font_size);
+    }
+}
+
+type VariationFn = Rc<dyn Fn(&Theme, Part, State, &mut Style)>;
+
+/// The look of an application. Start from a preset and change what you need:
+///
+/// ```
+/// use pleach::prelude::*;
+///
+/// let theme = Theme::ledger()
+///     .accent(Color::hex(0x2f4fc0))
+///     .corner_radius(4.0)
+///     .variation("danger", |theme, part, state, style| {
+///         if part == Part::Button && !state.pressed {
+///             style.text = theme.palette.accent;
+///         }
+///     });
+/// ```
+#[derive(Clone)]
+pub struct Theme {
+    light: [Color; 4],
+    dark: [Color; 4],
+    mode: ColorMode,
+    accent: Color,
+    family: Rc<str>,
+    pub font_size: f32,
+    pub radius: f32,
+    pub border: f32,
+    /// Height of buttons, fields and list rows.
+    pub control_height: f32,
+    /// Space between children of a container.
+    pub gap: f32,
+    pub buttons: ButtonStyle,
+    /// The colours in use. Resolved when the theme is installed.
+    pub palette: Palette,
+    variations: HashMap<String, VariationFn>,
+}
+
+impl fmt::Debug for Theme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Theme").field("accent", &self.accent).field("mode", &self.mode).finish_non_exhaustive()
+    }
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Theme::ledger()
+    }
+}
+
+const fn tones(v: [u32; 4]) -> [Color; 4] {
+    [Color::hex(v[0]), Color::hex(v[1]), Color::hex(v[2]), Color::hex(v[3])]
+}
+
+impl Theme {
+    fn preset(light: [u32; 4], dark: [u32; 4], accent: u32) -> Self {
+        let (light, dark, accent) = (tones(light), tones(dark), Color::hex(accent));
+        Theme {
+            light,
+            dark,
+            mode: ColorMode::System,
+            accent,
+            family: DEFAULT_FONT.into(),
+            font_size: 16.0,
+            radius: 0.0,
+            border: 2.0,
+            control_height: 32.0,
+            gap: 8.0,
+            buttons: ButtonStyle::Outlined,
+            palette: Palette::derive(light, accent, false),
+            variations: HashMap::new(),
+        }
+    }
+
+    /// Black on near-white with square corners, heavy outlines and a red accent. The default.
+    pub fn ledger() -> Self {
+        Self::preset([0xf4f4f4, 0xffffff, 0xffffff, 0x000000], [0x1c1c1c, 0x2a2a2a, 0x101010, 0xffffff], 0xe93939)
+    }
+
+    /// Cool grey-green with a petrol accent.
+    pub fn petrol() -> Self {
+        Self::preset([0xe4e9e7, 0xf5f8f7, 0xffffff, 0x15201f], [0x20292a, 0x2e393a, 0x151b1c, 0xe6eeec], 0x0d6672)
+            .corner_radius(5.0)
+            .border(1.0)
+    }
+
+    /// Warm grey with raised buttons and a brick accent.
+    pub fn brick() -> Self {
+        Self::preset([0xebe5e2, 0xfaf7f6, 0xffffff, 0x271d1a], [0x2a2220, 0x3b312e, 0x1c1615, 0xf1e9e6], 0xa2392a)
+            .corner_radius(2.0)
+            .border(1.0)
+            .control_height(30.0)
+            .gap(6.0)
+            .button_style(ButtonStyle::Raised)
+    }
+
+    /// Blue-grey with round, borderless controls.
+    pub fn pebble() -> Self {
+        Self::preset([0xe6ebf5, 0xf7f9fd, 0xffffff, 0x17203a], [0x1f2740, 0x2d3757, 0x141a2d, 0xe8ecf8], 0x2f4fc0)
+            .corner_radius(14.0)
+            .border(0.0)
+            .control_height(38.0)
+            .gap(10.0)
+            .button_style(ButtonStyle::Filled)
+    }
+
+    pub fn mode(mut self, mode: ColorMode) -> Self {
+        self.mode = mode;
+        self.resolve(false);
+        self
+    }
+
+    /// The accent may be shifted a little to stay readable against the background.
+    pub fn accent(mut self, accent: Color) -> Self {
+        self.accent = accent;
+        self.resolve(false);
+        self
+    }
+
+    /// Base tones for light and dark: background, raised surface, field, text.
+    pub fn colors(mut self, light: [Color; 4], dark: [Color; 4]) -> Self {
+        (self.light, self.dark) = (light, dark);
+        self.resolve(false);
+        self
+    }
+
+    /// Any installed font family, or one added with [`Ui::add_font`](crate::Ui::add_font).
+    pub fn font(mut self, family: &str, size: f32) -> Self {
+        self.family = family.into();
+        self.font_size = size;
+        self
+    }
+
+    pub fn corner_radius(mut self, v: f32) -> Self {
+        self.radius = v;
+        self
+    }
+
+    pub fn border(mut self, v: f32) -> Self {
+        self.border = v;
+        self
+    }
+
+    pub fn control_height(mut self, v: f32) -> Self {
+        self.control_height = v;
+        self
+    }
+
+    pub fn gap(mut self, v: f32) -> Self {
+        self.gap = v;
+        self
+    }
+
+    pub fn button_style(mut self, v: ButtonStyle) -> Self {
+        self.buttons = v;
+        self
+    }
+
+    /// Adds or extends a named variation. A node opts in by setting its `variation` to `name`.
+    /// `primary`, `flat`, `heading` and `muted` are built in.
+    pub fn variation(mut self, name: &str, f: impl Fn(&Theme, Part, State, &mut Style) + 'static) -> Self {
+        self.variations.insert(name.into(), Rc::new(f));
+        self
+    }
+
+    pub fn is_dark(&self, system_dark: bool) -> bool {
+        match self.mode {
+            ColorMode::System => system_dark,
+            ColorMode::Light => false,
+            ColorMode::Dark => true,
+        }
+    }
+
+    pub(crate) fn resolve(&mut self, system_dark: bool) {
+        let dark = self.is_dark(system_dark);
+        self.palette = Palette::derive(if dark { self.dark } else { self.light }, self.accent, dark);
+    }
+
+    /// The theme's font at its normal size.
+    pub fn body(&self) -> Font {
+        Font { family: self.family.clone(), size: self.font_size, bold: false }
+    }
+
+    pub(crate) fn font_for(&self, s: &Style) -> Font {
+        Font { family: self.family.clone(), size: s.font_size, bold: s.bold }
+    }
+
+    /// The style for a part, with the named variation applied.
+    pub fn style(&self, part: Part, variation: &str, st: State) -> Style {
+        let p = &self.palette;
+        let mut s = Style {
+            fill: Color::TRANSPARENT,
+            border: Color::TRANSPARENT,
+            border_width: 0.0,
+            radius: self.radius,
+            lip: 0.0,
+            shadow: None,
+            text: p.ink,
+            bold: false,
+            font_size: self.font_size,
+        };
+        // Fields and toggles need an outline to be visible even in a borderless theme.
+        let outline = self.border.max(1.0);
+        match part {
+            Part::Button => {
+                (s.fill, s.border, s.border_width) = (p.raised, p.edge, self.border);
+                match self.buttons {
+                    ButtonStyle::Outlined => {}
+                    ButtonStyle::Raised => s.lip = 3.0,
+                    ButtonStyle::Filled => (s.fill, s.border) = (p.panel.mix(p.ink, 0.13), Color::TRANSPARENT),
+                }
+                if st.pressed {
+                    (s.fill, s.lip) = (p.raised.mix(p.accent, 0.32), 0.0);
+                } else if st.hovered {
+                    s.fill = p.raised.mix(p.accent, 0.14);
+                }
+            }
+            Part::Field => {
+                (s.fill, s.border, s.border_width) = (p.field, p.edge, outline);
+                if st.focused {
+                    s.border = p.accent;
+                }
+            }
+            Part::Panel => (s.fill, s.border, s.border_width) = (p.raised, p.line, self.border),
+            Part::Popup => {
+                (s.fill, s.border, s.border_width) = (p.field, p.edge, outline);
+                s.shadow = Some(Color::BLACK.fade(0.28));
+            }
+            Part::Tooltip => (s.fill, s.text, s.radius) = (p.ink, p.panel, self.radius.min(6.0)),
+            Part::Item => {
+                s.radius = (self.radius - 2.0).max(0.0);
+                if st.on {
+                    (s.fill, s.text) = (p.accent, p.on_accent);
+                } else if st.hovered {
+                    s.fill = p.ink.fade(0.09);
+                }
+            }
+            Part::Label => {}
+            Part::Check => {
+                (s.fill, s.border, s.border_width) = (p.field, p.edge, outline);
+                if st.on {
+                    (s.fill, s.border, s.text) = (p.accent, p.accent, p.on_accent);
+                } else if st.hovered {
+                    s.border = p.ink;
+                }
+            }
+            Part::Track => (s.fill, s.border, s.border_width) = (p.field, p.edge, outline),
+            Part::Progress => s.fill = p.accent,
+            Part::Thumb => {
+                (s.fill, s.border, s.border_width) = (p.raised, p.accent, 2.0);
+                if st.hovered || st.pressed {
+                    s.fill = p.raised.mix(p.accent, 0.3);
+                }
+            }
+            Part::ScrollThumb => {
+                s.fill = if st.pressed {
+                    p.accent
+                } else if st.hovered {
+                    p.ink.mix(p.panel, 0.2)
+                } else {
+                    p.edge
+                };
+            }
+            Part::Tab => {
+                s.radius = 0.0;
+                s.text = if st.on || st.hovered { p.ink } else { p.muted };
+                if st.on {
+                    s.border = p.accent;
+                }
+            }
+        }
+        match (variation, part) {
+            ("primary", Part::Button) => {
+                (s.fill, s.text, s.border, s.bold) = (p.accent, p.on_accent, p.accent, true);
+                if st.pressed {
+                    s.fill = p.accent.mix(p.ink, 0.32);
+                } else if st.hovered {
+                    s.fill = p.accent.mix(p.ink, 0.16);
+                }
+                s.border = s.fill;
+                // Darkening the fill can flip which text colour is readable.
+                if s.text.contrast(s.fill) < 3.0 {
+                    s.text = if s.text == Color::BLACK { Color::WHITE } else { Color::BLACK };
+                }
+            }
+            ("flat", Part::Button) => {
+                (s.border, s.lip) = (Color::TRANSPARENT, 0.0);
+                s.fill = p.ink.fade(if st.pressed {
+                    0.2
+                } else if st.hovered {
+                    0.1
+                } else {
+                    0.0
+                });
+            }
+            ("heading", Part::Label) => (s.bold, s.font_size) = (true, (self.font_size * 1.35).round()),
+            ("muted", Part::Label) => s.text = p.muted,
+            _ => {}
+        }
+        if let Some(f) = self.variations.get(variation) {
+            f(self, part, st, &mut s);
+        }
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_is_ledger_with_the_chosen_accent() {
+        let t = Theme::default();
+        assert_eq!(t.palette.accent, Color::hex(0xe93939));
+        assert_eq!((t.font_size, t.radius, t.border), (16.0, 0.0, 2.0));
+    }
+
+    #[test]
+    fn every_preset_is_readable_in_both_modes() {
+        for t in [Theme::ledger(), Theme::petrol(), Theme::brick(), Theme::pebble()] {
+            for mode in [ColorMode::Light, ColorMode::Dark] {
+                let t = t.clone().mode(mode);
+                let p = t.palette;
+                assert!(p.ink.contrast(p.panel) > 7.0, "{t:?}");
+                assert!(p.muted.contrast(p.panel) > 4.5, "{t:?}");
+                assert!(p.on_accent.contrast(p.accent) > 4.4, "{t:?}");
+                assert!(p.accent.contrast(p.panel) > 3.0, "{t:?}");
+                for st in [
+                    State::default(),
+                    State { hovered: true, ..State::default() },
+                    State { pressed: true, ..State::default() },
+                ] {
+                    for v in ["", "primary", "flat"] {
+                        let s = t.style(Part::Button, v, st);
+                        let behind = p.panel.mix(Color { a: 255, ..s.fill }, s.fill.a as f32 / 255.0);
+                        assert!(s.text.contrast(behind) > 3.0, "{t:?} {v} {st:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn variations_run_after_the_built_in_style() {
+        let t = Theme::ledger().variation("loud", |t, part, _, s| {
+            if part == Part::Label {
+                s.text = t.palette.accent;
+            }
+        });
+        assert_eq!(t.style(Part::Label, "loud", State::default()).text, t.palette.accent);
+        assert_eq!(t.style(Part::Label, "", State::default()).text, t.palette.ink);
+    }
+}

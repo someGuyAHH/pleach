@@ -1,0 +1,23 @@
+[package]
+name = "pleach"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "A desktop GUI library with a Godot-style node tree: containers, anchors, signals and themes."
+publish = false
+
+[dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+bytemuck = { version = "1", features = ["derive"] }
+cosmic-text = "0.19"
+glow = "0.18"
+glutin = "0.32"
+glutin-winit = "0.5"
+image = { version = "0.25", default-features = false, features = ["png"] }
+slotmap = "1.1"
+unicode-segmentation = "1"
+winit = "0.30"
+
+# Text shaping and rasterising are painfully slow without optimisation.
+[profile.dev.package."*"]
+opt-level = 2
