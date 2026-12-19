@@ -114,6 +114,12 @@ fn build(ui: &mut Ui) {
 
 The window is only redrawn when something changes, and the program sleeps the rest of the time.
 
+## Zoom
+
+Every app can be zoomed from 50% to 300% with Ctrl+Plus and Ctrl+Minus, and Ctrl+0 goes back to normal. Nothing needs to be set up. The whole interface is laid out again at the new size, so text stays sharp. The window grows when the content needs more room, and zooming in stops when it would no longer fit on the screen.
+
+`ui.zoom()` and `ui.set_zoom(1.25)` do the same from code, for example to remember the zoom between runs. A focused widget that uses these keys itself gets them first.
+
 ## Themes
 
 `Theme::ledger()` is the default. `petrol()`, `brick()` and `pebble()` look quite different from it. All of them have a light and a dark palette and follow the desktop unless you choose a mode.
@@ -214,6 +220,7 @@ assert!(t.ui[check].get_on());
 | `mouse_filter = Ignore` | `catches_mouse` returns `false` |
 | `queue_free()` | `ui.remove(node)` |
 | `Timer` | `ui.after`, `ui.every` |
+| `content_scale_factor` | `ui.set_zoom` |
 
 ## Limits
 

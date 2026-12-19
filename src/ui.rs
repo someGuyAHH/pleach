@@ -28,6 +28,9 @@ const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 const BLINK: Duration = Duration::from_millis(530);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
+/// The sizes Ctrl+Plus and Ctrl+Minus go through, the same as in web browsers.
+const ZOOM_STEPS: [f32; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+
 new_key_type! {
     /// Returned by [`Ui::after`] and [`Ui::every`].
     pub struct TimerId;
@@ -76,10 +79,12 @@ enum Queued {
 /// library in another event loop.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
+    /// In logical pixels: divide physical ones by [`Ui::scale`].
     PointerMoved(Vec2),
     PointerLeft,
     Pressed(MouseButton),
     Released(MouseButton),
+    /// How far, in logical pixels. Positive `y` moves towards the end.
     Scrolled(Vec2),
     Mods(Mods),
     Key(KeyPress),
@@ -136,6 +141,12 @@ pub struct Ui {
     system_dark: bool,
     pub(crate) text: TextSystem,
 
+    /// Size and scale of the window itself, before zooming.
+    window: (Vec2, f32),
+    zoom: f32,
+    /// The most physical pixels the window can cover, if known. Zooming in stops there.
+    pub(crate) screen: Option<Vec2>,
+    /// Both include the zoom.
     size: Vec2,
     scale: f32,
     pass: u64,
@@ -187,6 +198,9 @@ impl Ui {
             theme: Rc::new(Theme::default()),
             system_dark: false,
             text: TextSystem::default(),
+            window: (vec2(640.0, 480.0), 1.0),
+            zoom: 1.0,
+            screen: None,
             size: vec2(640.0, 480.0),
             scale: 1.0,
             pass: 1,
@@ -563,21 +577,59 @@ impl Ui {
         self.mods
     }
 
-    /// Size of the window in logical pixels.
+    /// Size of the window in logical pixels. Zooming in makes it smaller, since each pixel gets bigger.
     pub fn size(&self) -> Vec2 {
         self.size
     }
 
+    /// How many physical pixels a logical pixel covers, zoom included.
     pub fn scale(&self) -> f32 {
         self.scale
     }
 
-    /// Sets the window size in logical pixels, and how many physical pixels each one covers.
+    /// Sets the window size in logical pixels, and how many physical pixels each one covers, both
+    /// as they are without zoom.
     pub fn resize(&mut self, size: Vec2, scale: f32) {
+        self.window = (size, scale);
+        let (size, scale) = (size * (1.0 / self.zoom), scale * self.zoom);
         if (self.size, self.scale) != (size, scale) {
             (self.size, self.scale) = (size, scale);
             self.close_popups();
             self.request_layout();
+        }
+    }
+
+    /// How much the interface is enlarged. 1.0 is the normal size.
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Enlarges or shrinks the whole interface, from 0.5 to 3.0. Users can do the same with
+    /// Ctrl+Plus and Ctrl+Minus, and go back to 1.0 with Ctrl+0.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        let (smallest, largest) = (ZOOM_STEPS[0], ZOOM_STEPS[ZOOM_STEPS.len() - 1]);
+        let old = std::mem::replace(&mut self.zoom, zoom.clamp(smallest, largest));
+        if old != self.zoom {
+            // The pointer stays where it is on the screen, so its place in the interface changes.
+            self.pointer = self.pointer.map(|p| p * (old / self.zoom));
+            self.last_press = None;
+            self.resize(self.window.0, self.window.1);
+        }
+    }
+
+    fn step_zoom(&mut self, larger: bool) {
+        let old = self.zoom;
+        let next = if larger {
+            ZOOM_STEPS.into_iter().find(|z| *z > old + 0.01)
+        } else {
+            ZOOM_STEPS.into_iter().rev().find(|z| *z < old - 0.01)
+        };
+        self.set_zoom(next.unwrap_or(old));
+        if larger && let Some(screen) = self.screen {
+            let needs = self.min_size() * self.scale;
+            if needs.x > screen.x || needs.y > screen.y {
+                self.set_zoom(old);
+            }
         }
     }
 
@@ -771,6 +823,10 @@ impl Ui {
                     self.close_popup(p.root);
                 }
             }
+            // On many keyboards plus is Shift and the key for equals.
+            Key::Char('+' | '=') if mods.ctrl && !mods.alt => self.step_zoom(true),
+            Key::Char('-' | '_') if mods.ctrl && !mods.alt => self.step_zoom(false),
+            Key::Char('0') if mods.ctrl && !mods.alt => self.set_zoom(1.0),
             _ => {}
         }
     }
@@ -1148,5 +1204,25 @@ impl<T: Widget> IndexMut<Handle<T>> for Ui {
         self.request_layout();
         let w: &mut dyn Any = self.node_mut(h.id).widget.as_deref_mut().expect("this widget is busy handling an event");
         w.downcast_mut().expect("a handle always matches its widget")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Control, Setup};
+
+    #[test]
+    fn zooming_in_stops_when_the_content_would_leave_the_screen() {
+        let mut ui = Ui::new();
+        ui.resize(vec2(300.0, 200.0), 1.0);
+        ui.screen = Some(vec2(800.0, 600.0));
+        let root = ui.root();
+        ui.add(root, Control.min_size((280.0, 320.0)));
+        (0..20).for_each(|_| ui.step_zoom(true));
+        // 320 pixels fit 1.875 times into 600.
+        assert_eq!(ui.zoom(), 1.75);
+        ui.step_zoom(false);
+        assert_eq!(ui.zoom(), 1.5);
     }
 }

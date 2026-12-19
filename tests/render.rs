@@ -238,6 +238,12 @@ fn examples(gpu: &mut Headless) {
         t.key(Key::Enter);
         t.ui.set_system_dark(true);
         gpu.capture(&mut t.ui).unwrap().save(f.join("used-vslider.png")).unwrap();
+        for (name, zoom) in [("zoom-in", 1.5), ("zoom-out", 0.67)] {
+            t.ui.set_zoom(zoom);
+            let img = gpu.capture(&mut t.ui).unwrap();
+            assert_eq!(img.dimensions(), (980, 700));
+            img.save(f.join(format!("{name}.png"))).unwrap();
+        }
     }
 }
 

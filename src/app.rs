@@ -161,16 +161,44 @@ impl Runner {
         }
     }
 
+    /// The smallest window the content fits in, in the window's own pixels rather than zoomed ones.
+    fn window_min(&mut self) -> Vec2 {
+        self.ui.min_size() * self.ui.zoom()
+    }
+
+    /// Tells the interface how large the window could get, which limits zooming in.
+    fn measure_screen(&mut self) {
+        let Some(s) = &self.screen else { return };
+        let fixed = s.window.is_maximized() || s.window.fullscreen().is_some();
+        let size = if fixed { Some(s.window.inner_size()) } else { s.window.current_monitor().map(|m| m.size()) };
+        self.ui.screen = size.filter(|s| s.width > 0).map(|s| vec2(s.width as f32, s.height as f32));
+    }
+
     fn draw(&mut self) -> crate::Result {
         let Some(s) = &mut self.screen else { return Ok(()) };
         let size = s.window.inner_size();
         if size.width > 0 && size.height > 0 {
-            let list = self.ui.paint();
-            s.renderer.render(&list, &mut self.ui.text, (size.width, size.height), s.window.scale_factor() as f32);
+            let (list, scale) = (self.ui.paint(), self.ui.scale());
+            s.renderer.render(&list, &mut self.ui.text, (size.width, size.height), scale);
             s.window.pre_present_notify();
             s.surface.swap_buffers(&s.context)?;
         }
         Ok(())
+    }
+
+    /// Sets the smallest size of the window, and enlarges it if it is smaller than that now.
+    fn grow_to(&mut self, min: Vec2) {
+        let Some(s) = &self.screen else { return };
+        s.window.set_min_inner_size(Some(LogicalSize::new(min.x, min.y)));
+        let now = s.window.inner_size().to_logical::<f32>(s.window.scale_factor());
+        let fixed = s.window.is_maximized() || s.window.fullscreen().is_some();
+        if !fixed && (now.width < min.x - 0.5 || now.height < min.y - 0.5) {
+            let size = LogicalSize::new(now.width.max(min.x), now.height.max(min.y));
+            // Some platforms resize at once and send no event for it.
+            if s.window.request_inner_size(size).is_some() {
+                self.resized();
+            }
+        }
     }
 
     /// Carries changes made by the interface over to the window.
@@ -178,14 +206,14 @@ impl Runner {
         if self.ui.quit {
             return event_loop.exit();
         }
+        let min = self.window_min();
+        if min != self.min {
+            self.min = min;
+            self.grow_to(min);
+        }
         let Some(s) = &self.screen else { return };
         if let Some(t) = self.ui.title.take() {
             s.window.set_title(&t);
-        }
-        let min = self.ui.min_size();
-        if min != self.min {
-            self.min = min;
-            s.window.set_min_inner_size(Some(LogicalSize::new(min.x, min.y)));
         }
         let cursor = self.ui.cursor();
         if cursor != self.cursor {
@@ -204,7 +232,8 @@ impl Runner {
             s.window.set_ime_allowed(self.typing);
         }
         if let Some(c) = caret {
-            s.window.set_ime_cursor_area(LogicalPosition::new(c.x, c.y), LogicalSize::new(c.w, c.h));
+            let z = self.ui.zoom();
+            s.window.set_ime_cursor_area(LogicalPosition::new(c.x * z, c.y * z), LogicalSize::new(c.w * z, c.h * z));
         }
         if self.ui.needs_redraw() {
             s.window.request_redraw();
@@ -217,7 +246,7 @@ impl ApplicationHandler for Runner {
         if self.screen.is_some() {
             return;
         }
-        self.min = self.ui.min_size();
+        self.min = self.window_min();
         match Screen::open(event_loop, &self.title, self.size.max(self.min), self.min) {
             Ok(s) => {
                 if let Some(t) = s.window.theme() {
@@ -272,6 +301,9 @@ impl ApplicationHandler for Runner {
             WindowEvent::ModifiersChanged(m) => self.ui.input(Input::Mods(mods(m.state()))),
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
                 let k = key_press(&event, self.ui.mods());
+                if k.mods.ctrl {
+                    self.measure_screen();
+                }
                 self.ui.input(Input::Key(k));
             }
             WindowEvent::Ime(Ime::Commit(text)) => self.ui.input(Input::Text(text)),
@@ -313,17 +345,19 @@ fn key_press(e: &KeyEvent, mods: Mods) -> KeyPress {
         },
         keyboard::Key::Character(c) => {
             let c = c.chars().next().map_or('\0', |c| c.to_lowercase().next().unwrap_or(c));
-            Key::Char(if mods.ctrl && !c.is_ascii() { latin_letter(e).unwrap_or(c) } else { c })
+            Key::Char(if mods.ctrl && !c.is_ascii() { latin_key(e).unwrap_or(c) } else { c })
         }
         _ => Key::Other,
     };
     KeyPress { key, mods, text: e.text.as_ref().map(ToString::to_string), repeat: e.repeat }
 }
 
-/// The letter printed on the key of a Latin keyboard, so Ctrl+C works on layouts without a C.
-fn latin_letter(e: &KeyEvent) -> Option<char> {
+/// The letter or digit on this key of a US keyboard, so Ctrl+C works on layouts without a C.
+fn latin_key(e: &KeyEvent) -> Option<char> {
     let PhysicalKey::Code(code) = e.physical_key else { return None };
-    format!("{code:?}").strip_prefix("Key")?.chars().next().map(|c| c.to_ascii_lowercase())
+    let name = format!("{code:?}");
+    let key = name.strip_prefix("Key").or_else(|| name.strip_prefix("Digit"))?;
+    key.chars().next().map(|c| c.to_ascii_lowercase())
 }
 
 struct SystemClipboard(Option<arboard::Clipboard>);

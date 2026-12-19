@@ -358,3 +358,94 @@ fn a_handler_may_clear_everything() {
     t.ui.paint();
     assert!(t.ui.children(root).is_empty());
 }
+
+#[test]
+fn ctrl_plus_minus_and_zero_zoom_the_whole_interface() {
+    let (mut t, root) = window();
+    let wide = t.ui.add(root, VBoxContainer::new());
+    let b = t.ui.add(wide, Button::new("Go"));
+    let press = |t: &mut Harness, c: char| t.key_with(Key::Char(c), Mods::CTRL);
+    press(&mut t, '+');
+    press(&mut t, '=');
+    assert_eq!((t.ui.zoom(), t.ui.scale()), (1.25, 1.25));
+    // The same window now holds fewer, larger pixels.
+    assert_eq!(t.ui.size(), vec2(320.0, 240.0));
+    assert_eq!((t.rect(b).w, t.rect(b).h * t.ui.scale()), (320.0, 40.0));
+    // Resizing the window or moving it to a sharper screen keeps the zoom.
+    t.ui.resize(vec2(800.0, 600.0), 2.0);
+    assert_eq!((t.ui.size(), t.ui.scale()), (vec2(640.0, 480.0), 2.5));
+    press(&mut t, '-');
+    assert_eq!(t.ui.zoom(), 1.1);
+    press(&mut t, '0');
+    assert_eq!((t.ui.zoom(), t.ui.size()), (1.0, vec2(800.0, 600.0)));
+    (0..20).for_each(|_| press(&mut t, '-'));
+    assert_eq!(t.ui.zoom(), 0.5);
+    (0..20).for_each(|_| press(&mut t, '+'));
+    assert_eq!(t.ui.zoom(), 3.0);
+    t.ui.set_zoom(1.3);
+    press(&mut t, '+');
+    assert_eq!(t.ui.zoom(), 1.5, "a zoom between two steps goes on to the next one");
+    t.key(Key::Char('-'));
+    t.key_with(Key::Char('-'), Mods { alt: true, ..Mods::CTRL });
+    assert_eq!(t.ui.zoom(), 1.5);
+}
+
+#[test]
+fn zooming_works_while_typing_and_types_nothing() {
+    let (mut t, root) = window();
+    let col = t.ui.add(root, VBoxContainer::new());
+    let (line, spin) = (t.ui.add(col, LineEdit::new("a")), t.ui.add(col, SpinBox::new(0.0, 9.0, 5.0)));
+    let text = t.ui.add(col, TextEdit::new("b"));
+    for (i, field) in [line.id(), spin.id(), text.id()].into_iter().enumerate() {
+        t.click(field);
+        t.key_with(Key::Char('+'), Mods::CTRL);
+        assert_eq!(t.ui.zoom(), [1.1, 1.25, 1.5][i]);
+        assert_eq!(t.ui.focused(), Some(field));
+    }
+    t.key_with(Key::Char('0'), Mods::CTRL);
+    assert_eq!((t.ui[line].get_text(), t.ui[spin].get_value(), t.ui[text].get_text()), ("a", 5.0, "b"));
+}
+
+#[test]
+fn the_pointer_stays_where_it_is_on_screen_while_zooming() {
+    let (mut t, root) = window();
+    t.ui.insert_state(Vec::<i32>::new());
+    let col = t.ui.add(root, VBoxContainer::new().gap(0.0));
+    for i in 0..4 {
+        let b = t.ui.add(col, Button::new(i.to_string()));
+        t.ui.connect(b, Button::PRESSED, move |ui, _| ui.state_mut::<Vec<i32>>().push(i));
+    }
+    // 70 pixels down is the third button, and after doubling everything the second.
+    t.move_to(vec2(50.0, 70.0));
+    t.press();
+    t.release();
+    t.ui.set_zoom(2.0);
+    t.press();
+    t.release();
+    assert_eq!(*t.ui.state::<Vec<i32>>(), [2, 1]);
+}
+
+#[test]
+fn zooming_closes_menus_and_gives_way_to_widgets_that_use_the_keys() {
+    struct Map;
+    impl Widget for Map {
+        fn event(&mut self, _: &mut Cx, e: &Event) -> bool {
+            matches!(e, Event::Press { .. } | Event::Key(KeyPress { key: Key::Char('+'), .. }))
+        }
+        fn focusable(&self) -> bool {
+            true
+        }
+    }
+    let (mut t, root) = window();
+    let col = t.ui.add(root, VBoxContainer::new());
+    let o = t.ui.add(col, OptionButton::new(["One", "Two"]));
+    t.click(o);
+    t.key_with(Key::Char('+'), Mods::CTRL);
+    assert!(!t.ui.has_popup() && t.ui.zoom() == 1.1);
+    let map = t.ui.add(col, Map.min_size(vec2(50.0, 50.0)));
+    t.click(map);
+    t.key_with(Key::Char('+'), Mods::CTRL);
+    assert_eq!(t.ui.zoom(), 1.1);
+    t.key_with(Key::Char('-'), Mods::CTRL);
+    assert_eq!(t.ui.zoom(), 1.0);
+}
