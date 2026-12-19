@@ -7,7 +7,7 @@
 use crate::geom::{Rect, Vec2, vec2};
 
 /// How a node sits inside the slot its container gives it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Align {
     /// Take the whole slot.
     #[default]

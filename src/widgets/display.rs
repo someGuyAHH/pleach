@@ -27,7 +27,7 @@ impl Label {
         into text: String, set_text, get_text;
         /// Breaks long text into lines. The label then grows taller as it gets narrower.
         autowrap: bool, set_autowrap, get_autowrap;
-        /// Where a single line sits when the label is wider than its text.
+        /// Where each line sits when the label is wider than it.
         align: Align, set_align, get_align;
     }
 }
@@ -48,11 +48,9 @@ impl Widget for Label {
         if s.fill.a > 0 || s.border.a > 0 {
             p.style(r, &s);
         }
-        if self.autowrap {
-            let t = cx.shape(&self.text, &s, Some(r.w.max(1.0)));
-            p.clipped(r, |p| p.text(&t, r.pos(), s.text));
-        } else if self.text.contains('\n') {
-            let t = cx.shape(&self.text, &s, None);
+        if self.autowrap || self.text.contains('\n') {
+            let font = cx.theme().font_for(&s);
+            let t = cx.ui.text.layout_in(&self.text, &font, Some(r.w.max(1.0)), self.autowrap, self.align);
             p.clipped(r, |p| p.text(&t, r.pos(), s.text));
         } else {
             cx.draw_text(p, &self.text, r, &s, self.align);

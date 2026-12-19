@@ -33,6 +33,10 @@ impl<W, A> Signal<W, A> {
     pub const fn new(name: &'static str) -> Self {
         Signal { name, types: PhantomData }
     }
+
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
 }
 
 impl<W, A> Clone for Signal<W, A> {

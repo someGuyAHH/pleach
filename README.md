@@ -28,8 +28,9 @@ The examples are small complete programs:
 
 ```text
 cargo run --example hello
+cargo run --example preview     a page for every node, with a live log of its signals
 cargo run --example importer    a desktop tool with a form and a job
-cargo run --example gallery     every widget, in every theme
+cargo run --example gallery     the widgets side by side, in every theme
 cargo run --example overlay     anchored panels over a picture, as in a game
 ```
 

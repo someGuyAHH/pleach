@@ -9,7 +9,10 @@ use std::{
 
 use cosmic_text::{Attrs, Buffer, Cursor, Family, FontSystem, Metrics, Shaping, Weight, Wrap, fontdb};
 
-use crate::geom::{Rect, Vec2, vec2};
+use crate::{
+    geom::{Rect, Vec2, vec2},
+    layout::Align,
+};
 
 /// The font that ships with the library.
 pub const DEFAULT_FONT: &str = "Atkinson Hyperlegible Next";
@@ -160,8 +163,20 @@ impl TextSystem {
 
     /// Shapes `text`, wrapping at `wrap` pixels if given.
     pub fn layout(&mut self, text: &str, font: &Font, wrap: Option<f32>) -> Rc<TextLayout> {
+        self.layout_in(text, font, wrap, wrap.is_some(), Align::Start)
+    }
+
+    /// Like `layout`, with every line aligned inside `width`.
+    pub(crate) fn layout_in(
+        &mut self,
+        text: &str,
+        font: &Font,
+        width: Option<f32>,
+        wraps: bool,
+        align: Align,
+    ) -> Rc<TextLayout> {
         let mut h = DefaultHasher::new();
-        (text, &*font.family, font.size.to_bits(), font.bold, wrap.map(f32::to_bits)).hash(&mut h);
+        (text, &*font.family, font.size.to_bits(), font.bold, width.map(f32::to_bits), wraps, align).hash(&mut h);
         let key = h.finish();
         if let Some(c) = self.cache.get_mut(&key)
             && *c.text == *text
@@ -172,25 +187,30 @@ impl TextSystem {
         if !self.system_loaded && !self.has_family(&font.family) {
             self.load_system_fonts();
         }
-        let mut layout = self.shape(text, font, wrap);
+        let mut layout = self.shape(text, font, width, wraps, align);
         let missing = |l: &TextLayout| l.buffer.layout_runs().any(|r| r.glyphs.iter().any(|g| g.glyph_id == 0));
         if !self.system_loaded && missing(&layout) {
             self.load_system_fonts();
-            layout = self.shape(text, font, wrap);
+            layout = self.shape(text, font, width, wraps, align);
         }
         let layout = Rc::new(layout);
         self.cache.insert(key, Cached { text: text.into(), layout: layout.clone(), used: self.frame });
         layout
     }
 
-    fn shape(&mut self, text: &str, font: &Font, wrap: Option<f32>) -> TextLayout {
+    fn shape(&mut self, text: &str, font: &Font, width: Option<f32>, wraps: bool, align: Align) -> TextLayout {
         let line_height = font.line_height();
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(font.size, line_height));
-        buffer.set_wrap(if wrap.is_some() { Wrap::WordOrGlyph } else { Wrap::None });
-        buffer.set_size(wrap, None);
+        buffer.set_wrap(if wraps { Wrap::WordOrGlyph } else { Wrap::None });
+        buffer.set_size(width, None);
         let weight = if font.bold { Weight::SEMIBOLD } else { Weight::NORMAL };
         let attrs = Attrs::new().family(Family::Name(&font.family)).weight(weight);
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        let align = match align {
+            Align::Fill | Align::Start => None,
+            Align::Center => Some(cosmic_text::Align::Center),
+            Align::End => Some(cosmic_text::Align::Right),
+        };
+        buffer.set_text(text, &attrs, Shaping::Advanced, align);
         buffer.shape_until_scroll(&mut self.fonts, false);
         let (mut w, mut h) = (0.0f32, 0.0f32);
         for run in buffer.layout_runs() {
@@ -214,6 +234,24 @@ impl TextSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_line_is_aligned_on_its_own() {
+        let mut t = TextSystem::default();
+        let font = Font { family: DEFAULT_FONT.into(), size: 16.0, bold: false };
+        let text = "short\na rather longer line";
+        let starts = |l: &TextLayout| [l.caret(0).x, l.caret(6).x];
+        let widths = ["short", "a rather longer line"].map(|s| t.layout(s, &font, None).size().x);
+        for wraps in [true, false] {
+            let l = t.layout_in(text, &font, Some(300.0), wraps, Align::End);
+            for (x, w) in starts(&l).into_iter().zip(widths) {
+                assert!((x - (300.0 - w)).abs() < 1.5, "{x} for a width of {w}");
+            }
+            let l = t.layout_in(text, &font, Some(300.0), wraps, Align::Center);
+            assert!((starts(&l)[0] - (300.0 - widths[0]) / 2.0).abs() < 1.5);
+            assert_eq!(starts(&t.layout_in(text, &font, Some(300.0), wraps, Align::Start)), [0.0, 0.0]);
+        }
+    }
 
     fn font() -> Font {
         Font { family: DEFAULT_FONT.into(), size: 16.0, bold: false }

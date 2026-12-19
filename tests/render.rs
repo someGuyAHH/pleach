@@ -17,6 +17,8 @@ mod hello;
 mod importer;
 #[path = "../examples/overlay.rs"]
 mod overlay;
+#[path = "../examples/preview/main.rs"]
+mod preview;
 
 type Image = image::RgbaImage;
 
@@ -212,6 +214,30 @@ fn examples(gpu: &mut Headless) {
         if let Some(f) = &folder {
             img.save(f.join(format!("{name}.png"))).unwrap();
         }
+    }
+    if let Some(f) = &folder {
+        let mut t = Harness::new(980.0, 700.0);
+        preview::build(&mut t.ui);
+        for page in &preview::PAGES {
+            preview::open(&mut t.ui, page.name);
+            gpu.capture(&mut t.ui).unwrap().save(f.join(format!("page-{}.png", page.name))).unwrap();
+        }
+        let page = preview::open(&mut t.ui, "Label");
+        let align: Handle<OptionButton> = t.ui.get(page, "Align");
+        t.click(align);
+        t.key(Key::Down);
+        t.key(Key::Enter);
+        gpu.capture(&mut t.ui).unwrap().save(f.join("used-label.png")).unwrap();
+        let page = preview::open(&mut t.ui, "VSlider");
+        let band: Handle<VSlider> = t.ui.get(page, "60 Hz");
+        let r = t.rect(band);
+        t.drag(r.center(), vec2(r.center().x, r.y + 30.0));
+        let preset: Handle<OptionButton> = t.ui.get(page, "Preset");
+        t.click(preset);
+        (0..2).for_each(|_| t.key(Key::Down));
+        t.key(Key::Enter);
+        t.ui.set_system_dark(true);
+        gpu.capture(&mut t.ui).unwrap().save(f.join("used-vslider.png")).unwrap();
     }
 }
 
