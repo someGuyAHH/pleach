@@ -449,3 +449,60 @@ fn zooming_closes_menus_and_gives_way_to_widgets_that_use_the_keys() {
     t.key_with(Key::Char('-'), Mods::CTRL);
     assert_eq!(t.ui.zoom(), 1.0);
 }
+
+#[test]
+fn a_node_can_move_to_another_parent_and_keep_everything() {
+    let (mut t, root) = window();
+    t.ui.insert_state(String::new());
+    let row = t.ui.add(root, HBoxContainer::new());
+    let left = t.ui.add(row, VBoxContainer::new());
+    let right = t.ui.add(row, VBoxContainer::new());
+    t.ui.add(right, Label::new("First"));
+    let group = t.ui.add(left, VBoxContainer::new());
+    let edit = t.ui.add(group, LineEdit::new("a").min_size((80.0, 0.0)));
+    t.ui.connect(edit, LineEdit::TEXT_CHANGED, |ui, text| *ui.state_mut::<String>() = text);
+    t.click(edit);
+    t.key(Key::End);
+    let before = t.rect(edit);
+
+    t.ui.reparent(group, right);
+    assert!(t.ui.children(left).is_empty());
+    assert_eq!(t.ui.parent(group), Some(right.id()));
+    assert_eq!(t.ui.children(right).last(), Some(&group.id()));
+    assert!(t.rect(edit).y > before.y, "it now sits under the label");
+    t.type_text("b");
+    assert_eq!(t.ui.state::<String>(), "ab", "focus, caret and connections survive");
+
+    t.ui.move_to(group, 0);
+    assert_eq!(t.ui.children(right)[0], group.id());
+}
+
+#[test]
+fn a_moved_node_follows_its_new_parent() {
+    let (mut t, root) = window();
+    let row = t.ui.add(root, HBoxContainer::new());
+    let (a, b) = (t.ui.add(row, VBoxContainer::new()), t.ui.add(row, VBoxContainer::new()));
+    let button = t.ui.add(a, Button::new("Go"));
+    t.ui.set_theme_for(b, Theme::brick().control_height(77.0));
+    t.ui.set_disabled(b, true);
+    t.ui.reparent(button, b);
+    assert_eq!(t.ui.theme_of(button).control_height, 77.0);
+    assert!(!t.ui.is_enabled(button));
+}
+
+#[test]
+#[should_panic(expected = "into itself")]
+fn a_node_cannot_move_into_its_own_child() {
+    let (mut t, root) = window();
+    let outer = t.ui.add(root, VBoxContainer::new());
+    let inner = t.ui.add(outer, VBoxContainer::new());
+    t.ui.reparent(outer, inner);
+}
+
+#[test]
+#[should_panic(expected = "popup cannot be moved")]
+fn an_open_popup_cannot_move_into_the_tree() {
+    let (mut t, root) = window();
+    let popup = t.ui.open_popup(root, Rect::ZERO, PopupMenu::new(["One"]));
+    t.ui.reparent(popup, root);
+}

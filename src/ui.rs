@@ -316,6 +316,22 @@ impl Ui {
         }
     }
 
+    /// Moves a node and everything inside it to another parent, as its last child. Handles, signal
+    /// connections, focus and what the widgets remember all stay.
+    ///
+    /// Panics for the root, for an open popup, and if `parent` is the node itself or inside it.
+    pub fn reparent(&mut self, node: impl Into<NodeId>, parent: impl Into<NodeId>) {
+        let (id, parent) = (node.into(), parent.into());
+        assert!(id != self.root, "the root node cannot be moved");
+        let old = self.node(id).parent.expect("an open popup cannot be moved");
+        self.node(parent);
+        assert!(self.ancestors(parent).all(|n| n != id), "a node cannot be moved into itself");
+        self.node_mut(old).children.retain(|c| *c != id);
+        self.node_mut(parent).children.push(id);
+        self.node_mut(id).parent = Some(parent);
+        self.request_layout();
+    }
+
     pub fn contains(&self, node: impl Into<NodeId>) -> bool {
         self.nodes.contains_key(node.into())
     }

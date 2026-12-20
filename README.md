@@ -65,6 +65,8 @@ fn build(ui: &mut Ui, recent: &[&str]) {
 
 `ui.get` panics with a clear message if the name or the type is wrong. `ui.find` returns an `Option` instead.
 
+`ui.reparent(node, parent)` moves a node and everything in it to another parent. Handles, connections and focus survive the move. `ui.move_to(node, index)` changes its place among its siblings.
+
 ## Layout
 
 Minimum sizes travel up the tree and rectangles come back down. A node never gets less room than it needs, and neither does the window.
@@ -242,6 +244,7 @@ assert!(t.ui[check].get_on());
 | `accept_event()` | Return `true` from `event` |
 | `mouse_filter = Ignore` | `catches_mouse` returns `false` |
 | `queue_free()` | `ui.remove(node)` |
+| `reparent()`, `move_child()` | `ui.reparent`, `ui.move_to` |
 | `Timer` | `ui.after`, `ui.every` |
 | `content_scale_factor` | `ui.set_zoom` |
 
