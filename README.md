@@ -116,6 +116,27 @@ fn build(ui: &mut Ui) {
 
 The window is only redrawn when something changes, and the program sleeps the rest of the time.
 
+## Other threads
+
+A `Ui` stays on one thread. For slow work, take a `Remote` to another thread and send the result back:
+
+```rust
+use std::thread;
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui) {
+    let root = ui.root();
+    let label = ui.add(root, Label::new("Counting"));
+    let remote = ui.remote();
+    thread::spawn(move || {
+        let files = std::fs::read_dir(".").map_or(0, |d| d.count());
+        remote.run(move |ui| ui[label].set_text(format!("{files} files")));
+    });
+}
+```
+
+`run` never waits. It queues the closure, wakes the window, and returns `false` once the window has closed. Closures run in order, and however many are waiting, the window is redrawn once. The label in the example might be gone by the time its closure runs, so check with `ui.contains` if you remove nodes.
+
 ## Zoom
 
 Every app can be zoomed from 50% to 300% with Ctrl+Plus and Ctrl+Minus, and Ctrl+0 goes back to normal. Nothing needs to be set up. The whole interface is laid out again at the new size, so text stays sharp. The window grows when the content needs more room, and zooming in stops when it would no longer fit on the screen.

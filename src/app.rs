@@ -73,6 +73,11 @@ impl App {
         ui.set_system_dark(desktop_is_dark());
         ui.set_theme(self.theme);
         ui.resize(self.size, 1.0);
+        let proxy = event_loop.create_proxy();
+        ui.on_wake(move || {
+            // Only fails once the loop has ended, when there is nothing left to wake.
+            proxy.send_event(()).ok();
+        });
         build(&mut ui);
         if ui.quit {
             return Ok(());
@@ -316,6 +321,10 @@ impl ApplicationHandler for Runner {
         self.ui.tick(Instant::now());
         self.sync(event_loop);
         event_loop.set_control_flow(self.ui.next_tick().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.ui.inbox.close();
     }
 }
 

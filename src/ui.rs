@@ -8,6 +8,7 @@ use std::{
     collections::{HashMap, VecDeque},
     ops::{Index, IndexMut},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -17,6 +18,7 @@ use crate::{
     cx::Cx,
     draw::{DrawList, Painter},
     geom::{Color, Rect, Vec2, vec2},
+    remote::{Inbox, Remote},
     scene::{IntoNode, Scene},
     signal::{Connection, Handler, Signal},
     text::TextSystem,
@@ -171,6 +173,7 @@ pub struct Ui {
     now: Instant,
     blink_start: Instant,
     blinking: bool,
+    pub(crate) inbox: Inbox,
 
     state: HashMap<TypeId, Box<dyn Any>>,
     pub(crate) clipboard: Box<dyn Clipboard>,
@@ -223,6 +226,7 @@ impl Ui {
             now,
             blink_start: now,
             blinking: false,
+            inbox: Inbox::new(),
             state: HashMap::new(),
             clipboard: Box::new(LocalClipboard::default()),
             title: None,
@@ -496,6 +500,19 @@ impl Ui {
 
     pub fn cancel(&mut self, timer: TimerId) {
         self.timers.remove(timer);
+    }
+
+    /// A handle for other threads, which lets them run closures on this one and wakes the window up.
+    /// The closures run in [`Ui::tick`].
+    pub fn remote(&self) -> Remote {
+        self.inbox.remote()
+    }
+
+    /// Calls `f`, from whichever thread it happens on, when a [`Remote`] has queued something and
+    /// [`Ui::tick`] is needed. [`App`](crate::App) takes care of this; it is for embedding the
+    /// library in another event loop.
+    pub fn on_wake(&mut self, f: impl Fn() + Send + Sync + 'static) {
+        self.inbox.on_wake(Arc::new(f));
     }
 
     /// Stores application data, one value per type. Handlers reach it with [`Ui::state`] and [`Ui::with_state`].
@@ -1038,13 +1055,14 @@ impl Ui {
 
     // ---- Time ----
 
-    /// Advances the clock: runs timers, blinks the caret and shows tooltips.
+    /// Advances the clock: runs timers and closures from other threads, blinks the caret and shows tooltips.
     pub fn tick(&mut self, now: Instant) {
         let blink = |t: Instant, start: Instant| t.saturating_duration_since(start).as_millis() / BLINK.as_millis() % 2;
         if self.blinking && blink(now, self.blink_start) != blink(self.now, self.blink_start) {
             self.request_redraw();
         }
         self.now = now;
+        self.inbox.take().into_iter().for_each(|job| job(self));
         let mut due: Vec<_> = self.timers.iter().filter(|(_, t)| t.due <= now).map(|(id, t)| (t.due, id)).collect();
         due.sort();
         for (_, id) in due {
