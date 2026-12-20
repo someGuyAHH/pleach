@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 description = "A desktop GUI library with a Godot-style node tree: containers, anchors, signals and themes."
+license = "MIT"
 publish = false
 
 [dependencies]

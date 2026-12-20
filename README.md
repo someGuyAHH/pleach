@@ -237,4 +237,8 @@ cargo test                                          everything
 PLEACH_SHOTS=/some/folder cargo test --test render  also saves pictures of the examples
 ```
 
-The drawing tests need a driver with EGL and skip themselves without one. The included font is under the SIL Open Font License, in `assets/fonts/OFL.txt`.
+The drawing tests need a driver with EGL and skip themselves without one.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The included font, Atkinson Hyperlegible Next, is under the SIL Open Font License, in [assets/fonts/OFL.txt](assets/fonts/OFL.txt).
