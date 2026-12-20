@@ -1,5 +1,7 @@
 //! Widgets that only show something.
 
+use std::borrow::Cow;
+
 use crate::{
     cx::Cx,
     draw::{Painter, Texture},
@@ -15,6 +17,7 @@ use crate::{
 pub struct Label {
     text: String,
     autowrap: bool,
+    ellipsis: bool,
     align: Align,
 }
 
@@ -27,8 +30,15 @@ impl Label {
         into text: String, set_text, get_text;
         /// Breaks long text into lines. The label then grows taller as it gets narrower.
         autowrap: bool, set_autowrap, get_autowrap;
+        /// Lets the label get narrower than its text, which then ends in "…". Keeps it to one line,
+        /// unless `autowrap` is on.
+        ellipsis: bool, set_ellipsis, get_ellipsis;
         /// Where each line sits when the label is wider than it.
         align: Align, set_align, get_align;
+    }
+
+    fn one_line(&self) -> Cow<'_, str> {
+        if self.text.contains('\n') { self.text.replace('\n', " ").into() } else { (&self.text).into() }
     }
 }
 
@@ -38,6 +48,9 @@ impl Widget for Label {
         if self.autowrap {
             let w = cx.expected_width(320.0).max(1.0);
             vec2(60.0, cx.shape(&self.text, &s, Some(w)).size().y)
+        } else if self.ellipsis {
+            let full = cx.shape(&self.one_line(), &s, None).size();
+            vec2(full.x.min(24.0), full.y)
         } else {
             cx.shape(&self.text, &s, None).size()
         }
@@ -48,7 +61,9 @@ impl Widget for Label {
         if s.fill.a > 0 || s.border.a > 0 {
             p.style(r, &s);
         }
-        if self.autowrap || self.text.contains('\n') {
+        if self.ellipsis && !self.autowrap {
+            cx.draw_text(p, &self.one_line(), r, &s, self.align);
+        } else if self.autowrap || self.text.contains('\n') {
             let font = cx.theme().font_for(&s);
             let t = cx.ui.text.layout_in(&self.text, &font, Some(r.w.max(1.0)), self.autowrap, self.align);
             p.clipped(r, |p| p.text(&t, r.pos(), s.text));

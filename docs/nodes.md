@@ -479,9 +479,11 @@ Text the user can't edit or select.
 | --- | --- | --- |
 | `text` | `String`, may contain line breaks | empty |
 | `autowrap` | `bool`, breaks long text into lines | `false` |
+| `ellipsis` | `bool`, lets the label get narrower than its text, which then ends in "…" | `false` |
 | `align` | `Align`, where each line sits | `Align::Fill`, same as `Start` |
 
 - **Create:** `Label::new("Ready")`
+- **Ellipsis:** set `h_expand` as well, so the label takes the room there is. Buttons, lists and tabs shorten text by themselves.
 - **Variations:** `heading` is larger and bold, `muted` is quieter.
 
 Without `autowrap`, a label is always as wide as its text, and so is the window around it. Turn it on for sentences. `align` moves the text inside the label, while `h` moves the label inside its slot.

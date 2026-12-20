@@ -11,6 +11,7 @@ use std::{
 };
 
 use cosmic_text::{Attrs, Buffer, Cursor, Family, FontSystem, Metrics, Shaping, Weight, Wrap, fontdb};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     fonts::{self, Found, Library, Wanted},
@@ -269,6 +270,26 @@ impl TextSystem {
         self.layout_in(text, font, wrap, wrap.is_some(), Align::Start)
     }
 
+    /// One line of text that ends in "…" if it is wider than `width`.
+    pub(crate) fn elide(&mut self, text: &str, font: &Font, width: f32) -> Rc<TextLayout> {
+        let full = self.layout(text, font, None);
+        // Rectangles are rounded to whole pixels, which can take a little off.
+        let fits = |l: &TextLayout| l.size.x <= width + 1.0;
+        if fits(&full) {
+            return full;
+        }
+        let room = width - self.layout("…", font, None).size.x;
+        let end = if room > 0.0 { full.hit(vec2(room, 0.0)) } else { 0 };
+        let ends = text.grapheme_indices(true).map(|(i, _)| i).take_while(|i| *i <= end).collect::<Vec<_>>();
+        for end in ends.into_iter().rev() {
+            let cut = self.layout(&format!("{}…", text[..end].trim_end()), font, None);
+            if fits(&cut) {
+                return cut;
+            }
+        }
+        self.layout("…", font, None)
+    }
+
     /// Like `layout`, with every line aligned inside `width`.
     pub(crate) fn layout_in(
         &mut self,
@@ -370,6 +391,26 @@ mod tests {
         assert!(Rc::ptr_eq(&short, &t.layout("Hi", &font(), None)));
         assert!(t.layout("Hi", &Font { bold: true, ..font() }, None).size().x > 0.0);
         assert!(matches!(t.search, Search::Unused), "plain Latin text must not need system fonts");
+    }
+
+    #[test]
+    fn text_that_is_too_long_ends_in_an_ellipsis() {
+        let mut t = TextSystem::default();
+        let text = "Salt and rope 👩‍👩‍👧 live at the harbour";
+        let full = t.layout(text, &font(), None);
+        assert!(Rc::ptr_eq(&full, &t.elide(text, &font(), full.size().x)), "it fits");
+        let glyphs = |l: &TextLayout| l.buffer.layout_runs().map(|r| r.text.to_owned()).collect::<String>();
+        let mut last = usize::MAX;
+        for width in (20..full.size().x as u32 - 2).rev() {
+            let l = t.elide(text, &font(), width as f32);
+            let shown = glyphs(&l);
+            let kept = shown.strip_suffix('…').expect("it was cut");
+            assert!(l.size().x <= width as f32 + 1.0, "{shown} in {width}");
+            assert!(text.starts_with(kept) && !kept.ends_with(' ') && kept.len() <= last, "{shown}");
+            assert!(!kept.contains('👩') || kept.contains("👩‍👩‍👧"), "a cluster was split: {shown}");
+            last = kept.len();
+        }
+        assert_eq!(glyphs(&t.elide(text, &font(), 1.0)), "…");
     }
 
     #[test]

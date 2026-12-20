@@ -173,3 +173,21 @@ fn rectangles_land_on_whole_pixels_at_any_scale() {
         }
     }
 }
+
+#[test]
+fn a_label_with_an_ellipsis_gives_way() {
+    let mut t = Harness::new(200.0, 100.0);
+    let root = t.ui.root();
+    let row = t.ui.add(root, HBoxContainer::new());
+    let title = "A title that is much longer than the room there is for it";
+    let label = t.ui.add(row, Label::new(title).ellipsis(true).h_expand(true));
+    let button = t.ui.add(row, Button::new("Play"));
+    assert!(t.rect(button).right() <= 200.0 && t.rect(label).w > 50.0);
+    assert!(t.ui.min_size().x < 150.0);
+    t.ui[label].set_text("Hi");
+    let short = t.ui.min_size().x;
+    t.ui[label].set_ellipsis(false);
+    assert_eq!(t.ui.min_size().x, short, "short text needs only its own width");
+    t.ui[label].set_text(title);
+    assert!(t.ui.min_size().x > 200.0);
+}

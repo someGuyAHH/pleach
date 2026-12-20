@@ -22,8 +22,11 @@ pub fn label(ui: &mut Ui, page: NodeId) {
                     Label { text: "Font size" }
                     HSlider { name: "Size", min: 10.0, max: 48.0, value: 16.0 }
                 }
-                Switch { name: "Wrap", text: "Wrap long lines", on: true }
-                PanelContainer { Label { name: "Sample", autowrap: true } }
+                HBoxContainer {
+                    Switch { name: "Wrap", text: "Wrap long lines", on: true }
+                    Switch { name: "Ellipsis", text: "End in … when there is no room", on: true }
+                }
+                PanelContainer { Label { name: "Sample", autowrap: true, ellipsis: true } }
                 Label { text: "This line sits below it.", variation: "muted" }
             }
         },
@@ -47,6 +50,8 @@ pub fn label(ui: &mut Ui, page: NodeId) {
     });
     on(ui, size, HSlider::VALUE_CHANGED, move |ui, v| ui.props_mut(sample).style.font_size = Some(v));
     on(ui, wrap, Switch::TOGGLED, move |ui, yes| ui[sample].set_autowrap(yes));
+    let ellipsis: Handle<Switch> = ui.get(s, "Ellipsis");
+    on(ui, ellipsis, Switch::TOGGLED, move |ui, yes| ui[sample].set_ellipsis(yes));
 }
 
 #[derive(Default)]

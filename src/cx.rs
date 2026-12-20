@@ -100,14 +100,14 @@ impl Cx<'_> {
         self.ui.text.layout(text, font, wrap)
     }
 
-    /// Draws one line of text, centred vertically in `rect` and cut off at its edges.
+    /// Draws one line of text, centred vertically in `rect`. If it is too long, it ends in "…".
     pub fn draw_text(&mut self, p: &mut Painter, text: &str, rect: Rect, style: &Style, align: Align) {
         if text.is_empty() {
             return;
         }
-        let t = self.shape(text, style, None);
+        let font = self.theme().font_for(style);
+        let t = self.ui.text.elide(text, &font, rect.w);
         let size = t.size();
-        // Text that is too long keeps its beginning visible.
         let align = if size.x > rect.w { Align::Start } else { align };
         let (x, _) = align.resolve(rect.x, rect.w, size.x);
         let pos = vec2(x, rect.y + (rect.h - size.y) / 2.0);
