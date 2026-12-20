@@ -73,11 +73,12 @@ impl Widget for Button {
         // Always measured in bold, so changing the variation does not move its neighbours.
         let s = crate::Style { bold: true, ..cx.style(Part::Button, State::default()) };
         let (text, t) = (cx.shape(&self.text, &s, None).size(), cx.theme());
-        let h = t.control_height.max(text.y);
+        let edge = (s.padding + s.border_width).size();
+        let h = t.control_height.max(text.y + s.padding.height());
         match self.icon {
             Some(_) if self.text.is_empty() => vec2(h, h),
-            Some(_) => vec2(text.x + icon_size(&s) + ICON_GAP + 22.0 + t.border * 2.0, h),
-            None => vec2(text.x + 26.0 + t.border * 2.0, h),
+            Some(_) => vec2(text.x + icon_size(&s) + ICON_GAP - 4.0 + edge.x, h),
+            None => vec2(text.x + edge.x, h),
         }
     }
 
@@ -86,7 +87,8 @@ impl Widget for Button {
         let s = cx.style(Part::Button, State { pressed: self.down && st.hovered, ..st });
         let s = cx.smooth_style("body", s);
         p.style(cx.rect(), &s);
-        let mut r = cx.rect().inset_xy(4.0, 0.0);
+        let uneven = vec2(s.padding.left - s.padding.right, s.padding.top - s.padding.bottom);
+        let mut r = cx.rect().inset_xy(4.0, 0.0).translate(uneven * 0.5);
         if let Some(icon) = self.icon {
             let size = icon_size(&s);
             let text = if self.text.is_empty() { 0.0 } else { cx.shape(&self.text, &s, None).size().x + ICON_GAP };
@@ -159,16 +161,16 @@ impl<const S: bool> Widget for Toggle<S> {
         let mark = Rect::new(r.x, r.y + (r.h - Self::MARK.y) / 2.0, Self::MARK.x, Self::MARK.y).snapped(cx.ui.scale());
         let on = cx.smooth("on", if self.on { 1.0 } else { 0.0 });
         if S {
-            s.radius = (s.radius * 2.0).min(mark.h / 2.0);
+            s.radius = s.radius.map(|r| (r * 2.0).min(mark.h / 2.0));
             if !self.on {
                 s.text = cx.theme().palette.edge;
             }
             let s = cx.smooth_style("body", s);
             p.style(mark, &s);
             let knob = Rect::new(mark.x + 3.0 + on * (mark.w - 20.0), mark.y + 3.0, 14.0, 14.0);
-            p.rounded(knob, [(s.radius - 3.0).max(0.0); 4], s.text, Color::TRANSPARENT, 0.0);
+            p.rounded(knob, s.radius.inside(3.0).into(), s.text, Color::TRANSPARENT, 0.0);
         } else {
-            s.radius = s.radius.min(6.0);
+            s.radius = s.radius.at_most(6.0);
             let tick = cx.style(Part::Check, State { on: true, ..st }).text.fade(on);
             let s = cx.smooth_style("body", s);
             p.style(mark, &s);
@@ -253,7 +255,9 @@ impl Widget for OptionButton {
     fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
         let (s, t) = (cx.style(Part::Button, State::default()), cx.theme());
         let widest = self.items.iter().map(|i| cx.shape(i, &s, None).size().x).fold(0.0, f32::max);
-        vec2(widest + 44.0, t.control_height)
+        let font = t.font_for(&s);
+        let h = t.control_height.max(font.line_height() + s.padding.height());
+        vec2(widest + s.padding.width() + 18.0, h)
     }
 
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
@@ -261,8 +265,14 @@ impl Widget for OptionButton {
         let s = cx.smooth_style("body", s);
         p.style(r, &s);
         let text = self.selected_text().unwrap_or_default().to_owned();
-        cx.draw_text(p, &text, Rect::new(r.x + 11.0, r.y, r.w - 40.0, r.h), &s, Align::Start);
-        let c = vec2(r.right() - 17.0, r.center().y + 2.0);
+        cx.draw_text(
+            p,
+            &text,
+            Rect::new(r.x + s.padding.left - 2.0, r.y, r.w - s.padding.width() - 14.0, r.h),
+            &s,
+            Align::Start,
+        );
+        let c = vec2(r.right() - s.padding.right - 4.0, r.center().y + 2.0);
         p.polyline(&[c + vec2(-5.0, -4.0), c + vec2(0.0, 1.0), c + vec2(5.0, -4.0)], 2.0, s.text);
     }
 

@@ -24,7 +24,15 @@ pub(crate) struct Field {
 impl Field {
     /// Where text goes inside a framed rectangle.
     pub fn inner(r: Rect, s: &Style) -> Rect {
-        r.inset_xy(8.0 + s.border_width, s.border_width)
+        r.inset_by(s.padding + s.border_width)
+    }
+
+    /// The theme's height for controls, or more if the padding needs it.
+    pub fn height(cx: &Cx) -> f32 {
+        let (s, t) = (cx.style(Part::Field, State::default()), cx.theme());
+        let padding = s.padding.height();
+        let need = if padding > 0.0 { t.font_for(&s).line_height() + padding + s.border_width.height() } else { 0.0 };
+        t.control_height.max(need)
     }
 
     pub fn draw(&mut self, cx: &mut Cx, p: &mut Painter, inner: Rect, s: &Style, placeholder: &str) {
@@ -157,7 +165,7 @@ impl LineEdit {
 
 impl Widget for LineEdit {
     fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
-        vec2(90.0, cx.theme().control_height)
+        vec2(90.0, Field::height(cx))
     }
 
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {

@@ -45,6 +45,8 @@ fn rendering() {
     };
     eprintln!("rendering with {}", gpu.driver());
     boxes_are_exact(&mut gpu);
+    styled_boxes_are_exact(&mut gpu);
+    shadows_go_where_they_are_told(&mut gpu);
     text_leaves_ink_where_it_should(&mut gpu);
     images_keep_their_colours(&mut gpu);
     clipping_is_exact(&mut gpu);
@@ -104,6 +106,59 @@ fn boxes_are_exact(gpu: &mut Headless) {
     for (x, y, c) in [(35, 10, PANEL), (54, 10, RED), (54, 29, PANEL), (35, 29, RED), (45, 20, RED)] {
         assert_eq!(pixel(&img, x, y), c, "at {x}, {y}");
     }
+}
+
+fn plain() -> Style {
+    Style { fill: RED, border: BLUE, ..Style::default() }
+}
+
+fn styled_boxes_are_exact(gpu: &mut Headless) {
+    let img = shot(gpu, 160.0, 60.0, |p| {
+        // Only a line on the left and a thicker one below.
+        let sides = Style { border_width: Sides::new(3.0, 0.0, 0.0, 5.0), ..plain() };
+        p.style(Rect::new(10.0, 10.0, 40.0, 40.0), &sides);
+        // From white at the top to black at the bottom.
+        let shade = Style { fill: Color::WHITE, gradient: Some(Color::BLACK), ..Style::default() };
+        p.style(Rect::new(60.0, 10.0, 40.0, 40.0), &shade);
+        // The round corners away from the line have none of its colour.
+        let round = Style { radius: 12.0.into(), border_width: Sides::new(4.0, 0.0, 0.0, 0.0), ..plain() };
+        p.style(Rect::new(110.0, 10.0, 40.0, 40.0), &round);
+    });
+    for (x, y, c) in [
+        (9, 30, PANEL),
+        (10, 30, BLUE),
+        (12, 30, BLUE),
+        (13, 30, RED),
+        (49, 30, RED),
+        (30, 10, RED),
+        (30, 44, RED),
+        (30, 45, BLUE),
+        (30, 49, BLUE),
+        (30, 50, PANEL),
+        (110, 30, BLUE),
+        (113, 30, BLUE),
+        (114, 30, RED),
+        (149, 30, RED),
+    ] {
+        assert_eq!(pixel(&img, x, y), c, "at {x}, {y}");
+    }
+    let grey = [10, 20, 30, 49].map(|y| pixel(&img, 80, y).r);
+    assert!(grey[0] > 248 && grey[3] < 7, "{grey:?}");
+    assert!(grey[1].abs_diff(188) < 3 && grey[2].abs_diff(124) < 3, "{grey:?}");
+    for (x, y) in (135..150).flat_map(|x| (10..50).map(move |y| (x, y))) {
+        let c = pixel(&img, x, y);
+        assert!(c.b <= PANEL.b && c.b <= c.g.saturating_add(2), "a trace of blue at {x}, {y}: {c:?}");
+    }
+}
+
+fn shadows_go_where_they_are_told(gpu: &mut Headless) {
+    let img = shot(gpu, 100.0, 100.0, |p| {
+        let shadow = Shadow { color: Color::BLACK, offset: vec2(20.0, 0.0), blur: 2.0, spread: 5.0 };
+        p.style(Rect::new(30.0, 30.0, 40.0, 40.0), &Style { shadow: Some(shadow), ..plain() });
+    });
+    let dark = |x, y| pixel(&img, x, y).r < 40;
+    assert!(dark(80, 50) && dark(91, 50) && dark(80, 28), "moved to the right and larger than the box");
+    assert_eq!([pixel(&img, 20, 50), pixel(&img, 50, 15)], [PANEL; 2]);
 }
 
 fn text_leaves_ink_where_it_should(gpu: &mut Headless) {

@@ -9,7 +9,7 @@ use crate::{
     images::{ImageSource, Need, Picture},
     layout::Align,
     signal::Signal,
-    theme::{Part, State},
+    theme::{Part, State, Style},
     widget::Widget,
     widgets::{buttons::icon_size, settings},
 };
@@ -368,16 +368,11 @@ impl Widget for ProgressBar {
         let bar = cx.style(Part::Progress, State::default());
         p.style(r, &track);
         let done = if self.max > 0.0 { (self.value / self.max).clamp(0.0, 1.0) } else { 0.0 };
-        let inner = r.inset(track.border_width);
+        let inner = r.inset_by(track.border_width);
         // The full-width shape is clipped, so the bar keeps the track's round ends.
         p.clipped(Rect { w: inner.w * done, ..inner }, |p| {
-            p.rounded(
-                inner,
-                [(bar.radius - track.border_width).clamp(0.0, inner.h / 2.0); 4],
-                bar.fill,
-                bar.border,
-                0.0,
-            )
+            let radius = bar.radius.inside(track.border_width.left).at_most(inner.h / 2.0);
+            p.style(inner, &Style { radius, ..bar });
         });
     }
 

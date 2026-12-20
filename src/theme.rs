@@ -3,7 +3,7 @@
 use std::{collections::HashMap, fmt, rc::Rc, time::Duration};
 
 use crate::{
-    geom::Color,
+    geom::{Color, Corners, Sides, Vec2, vec2},
     text::{DEFAULT_FONT, Font},
 };
 
@@ -112,16 +112,39 @@ pub struct State {
     pub on: bool,
 }
 
+/// What a box casts on the things behind it. A colour alone makes the shadow of popups.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shadow {
+    pub color: Color,
+    /// How far it is moved from the box.
+    pub offset: Vec2,
+    /// How soft its edge is.
+    pub blur: f32,
+    /// How much larger than the box it is, on every side.
+    pub spread: f32,
+}
+
+impl From<Color> for Shadow {
+    fn from(color: Color) -> Self {
+        Shadow { color, offset: vec2(0.0, 5.0), blur: 18.0, spread: 0.0 }
+    }
+}
+
 /// How to draw one part in one state.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Style {
     pub fill: Color,
+    /// Lets `fill` change into this colour from top to bottom.
+    pub gradient: Option<Color>,
     pub border: Color,
-    pub border_width: f32,
-    pub radius: f32,
+    pub border_width: Sides,
+    pub radius: Corners,
+    /// Space between the border and what is inside, for buttons, fields, panels, popups, tooltips
+    /// and rows. It is the same in every state: that of the resting state counts.
+    pub padding: Sides,
     /// Height of the darker strip along the bottom edge.
     pub lip: f32,
-    pub shadow: Option<Color>,
+    pub shadow: Option<Shadow>,
     pub text: Color,
     pub bold: bool,
     pub font_size: f32,
@@ -130,10 +153,14 @@ pub struct Style {
 /// Per-node changes applied on top of the theme. Unset fields keep the theme's value.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StyleOverride {
+    /// Also takes away the gradient, if the theme has one here.
     pub fill: Option<Color>,
+    pub gradient: Option<Color>,
     pub border: Option<Color>,
-    pub border_width: Option<f32>,
-    pub radius: Option<f32>,
+    pub border_width: Option<Sides>,
+    pub radius: Option<Corners>,
+    pub padding: Option<Sides>,
+    pub shadow: Option<Shadow>,
     pub text: Option<Color>,
     pub bold: Option<bool>,
     pub font_size: Option<f32>,
@@ -141,10 +168,15 @@ pub struct StyleOverride {
 
 impl StyleOverride {
     pub(crate) fn apply(&self, s: &mut Style) {
-        s.fill = self.fill.unwrap_or(s.fill);
+        if let Some(fill) = self.fill {
+            (s.fill, s.gradient) = (fill, None);
+        }
+        s.gradient = self.gradient.or(s.gradient);
         s.border = self.border.unwrap_or(s.border);
         s.border_width = self.border_width.unwrap_or(s.border_width);
         s.radius = self.radius.unwrap_or(s.radius);
+        s.padding = self.padding.unwrap_or(s.padding);
+        s.shadow = self.shadow.or(s.shadow);
         s.text = self.text.unwrap_or(s.text);
         s.bold = self.bold.unwrap_or(s.bold);
         s.font_size = self.font_size.unwrap_or(s.font_size);
@@ -347,22 +379,13 @@ impl Theme {
     /// The style for a part, with the named variation applied.
     pub fn style(&self, part: Part, variation: &str, st: State) -> Style {
         let p = &self.palette;
-        let mut s = Style {
-            fill: Color::TRANSPARENT,
-            border: Color::TRANSPARENT,
-            border_width: 0.0,
-            radius: self.radius,
-            lip: 0.0,
-            shadow: None,
-            text: p.ink,
-            bold: false,
-            font_size: self.font_size,
-        };
+        let mut s = Style { radius: self.radius.into(), text: p.ink, font_size: self.font_size, ..Style::default() };
         // Fields and toggles need an outline to be visible even in a borderless theme.
-        let outline = self.border.max(1.0);
+        let (border, outline) = (Sides::all(self.border), Sides::all(self.border.max(1.0)));
         match part {
             Part::Button => {
-                (s.fill, s.border, s.border_width) = (p.raised, p.edge, self.border);
+                (s.fill, s.border, s.border_width) = (p.raised, p.edge, border);
+                s.padding = Sides::xy(13.0, 0.0);
                 match self.buttons {
                     ButtonStyle::Outlined => {}
                     ButtonStyle::Raised => s.lip = 3.0,
@@ -376,18 +399,27 @@ impl Theme {
             }
             Part::Field => {
                 (s.fill, s.border, s.border_width) = (p.field, p.edge, outline);
+                s.padding = Sides::xy(8.0, 0.0);
                 if st.focused {
                     s.border = p.accent;
                 }
             }
-            Part::Panel => (s.fill, s.border, s.border_width) = (p.raised, p.line, self.border),
+            Part::Panel => {
+                (s.fill, s.border, s.border_width) = (p.raised, p.line, border);
+                s.padding = Sides::all(self.gap + 4.0);
+            }
             Part::Popup => {
                 (s.fill, s.border, s.border_width) = (p.field, p.edge, outline);
-                s.shadow = Some(Color::BLACK.fade(0.28));
+                s.padding = Sides::all(2.0);
+                s.shadow = Some(Color::BLACK.fade(0.28).into());
             }
-            Part::Tooltip => (s.fill, s.text, s.radius) = (p.ink, p.panel, self.radius.min(6.0)),
+            Part::Tooltip => {
+                (s.fill, s.text, s.radius) = (p.ink, p.panel, self.radius.min(6.0).into());
+                s.padding = Sides::xy(8.0, 4.0);
+            }
             Part::Item => {
-                s.radius = (self.radius - 2.0).max(0.0);
+                s.radius = s.radius.inside(2.0);
+                s.padding = Sides::xy(8.0, 0.0);
                 if st.on {
                     (s.fill, s.text) = (p.accent, p.on_accent);
                 } else if st.hovered {
@@ -406,7 +438,7 @@ impl Theme {
             Part::Track => (s.fill, s.border, s.border_width) = (p.field, p.edge, outline),
             Part::Progress => s.fill = p.accent,
             Part::Thumb => {
-                (s.fill, s.border, s.border_width) = (p.raised, p.accent, 2.0);
+                (s.fill, s.border, s.border_width) = (p.raised, p.accent, Sides::all(2.0));
                 if st.hovered || st.pressed {
                     s.fill = p.raised.mix(p.accent, 0.3);
                 }
@@ -421,7 +453,7 @@ impl Theme {
                 };
             }
             Part::Tab => {
-                s.radius = 0.0;
+                s.radius = Corners::default();
                 s.text = if st.on || st.hovered { p.ink } else { p.muted };
                 if st.on {
                     s.border = p.accent;

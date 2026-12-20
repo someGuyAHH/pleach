@@ -202,10 +202,12 @@ impl<const V: bool> Widget for Slider<V> {
                 .snapped(cx.ui.scale());
             p.rounded(part, round, cx.style(Part::Progress, st).fill.fade(0.4), Color::TRANSPARENT, 0.0);
         }
-        p.rounded(done, round, cx.style(Part::Progress, st).fill, Color::TRANSPARENT, 0.0);
+        let bar = cx.style(Part::Progress, st);
+        p.style(done, &Style { radius: t.radius.min(3.0).into(), ..bar });
         let s = cx.style(Part::Thumb, State { pressed: self.grab.is_some(), ..st });
-        let s = cx.smooth_style("thumb", s);
-        p.rounded(thumb, [s.radius.min(7.0); 4], s.fill, s.border, s.border_width);
+        let mut s = cx.smooth_style("thumb", s);
+        s.radius = s.radius.at_most(7.0);
+        p.style(thumb, &s);
     }
 
     fn event(&mut self, cx: &mut Cx, e: &Event) -> bool {
@@ -309,7 +311,7 @@ impl SpinBox {
 
     /// Down, then up.
     fn buttons(r: Rect, s: &Style) -> [Rect; 2] {
-        let i = r.inset(s.border_width);
+        let i = r.inset_by(s.border_width);
         [2.0, 1.0].map(|n| Rect::new(i.right() - STEP_W * n, i.y, STEP_W, i.h))
     }
 
@@ -367,7 +369,7 @@ impl SpinBox {
 
 impl Widget for SpinBox {
     fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
-        vec2(118.0, cx.theme().control_height)
+        vec2(118.0, Field::height(cx))
     }
 
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
@@ -385,8 +387,9 @@ impl Widget for SpinBox {
             let pressed = self.held.is_some_and(|h| h.0 == dir);
             let bs = t.style(Part::Button, "", State { hovered: st.hovered && self.hot == Some(dir), pressed, ..st });
             let bs = cx.smooth_style(if dir == 1 { "up" } else { "down" }, bs);
-            let round = if dir == 1 { (s.radius - s.border_width).max(0.0) } else { 0.0 };
-            p.rounded(b, [0.0, round, round, 0.0], bs.fill, Color::TRANSPARENT, 0.0);
+            let inner = s.radius.inside(s.border_width.right);
+            let [_, up, down, _] = if dir == 1 { inner.into() } else { [0.0; 4] };
+            p.rounded(b, [0.0, up, down, 0.0], bs.fill, Color::TRANSPARENT, 0.0);
             p.fill(Rect { w: line, ..b }, t.palette.line);
             let c = vec2(b.x + line + (b.w - line) / 2.0, b.center().y);
             p.fill(Rect::at(c - vec2(5.0, 1.0), vec2(10.0, 2.0)).snapped(cx.ui.scale()), bs.text);

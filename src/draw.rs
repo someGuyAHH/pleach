@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    geom::{Color, Rect, Vec2, vec2},
+    geom::{Color, Rect, Sides, Vec2, vec2},
     images,
     motion::{Look, Placement},
     render::GlSurface,
@@ -114,12 +114,14 @@ pub enum Shape {
         rect: Rect,
         radii: [f32; 4],
         fill: Color,
+        /// What `fill` turns into towards the bottom.
+        gradient: Option<Color>,
         border: Color,
-        border_width: f32,
+        border_width: Sides,
     },
     Shadow {
         rect: Rect,
-        radius: f32,
+        radii: [f32; 4],
         blur: f32,
         color: Color,
     },
@@ -169,11 +171,11 @@ impl Shape {
             Shape::Box { rect, radii, border_width, .. } => {
                 *rect = at.rect(*rect);
                 radii.iter_mut().for_each(|r| *r *= k);
-                *border_width *= k;
+                *border_width = border_width.map(|w| w * k);
             }
-            Shape::Shadow { rect, radius, blur, .. } => {
+            Shape::Shadow { rect, radii, blur, .. } => {
                 *rect = at.rect(*rect);
-                *radius *= k;
+                radii.iter_mut().for_each(|r| *r *= k);
                 *blur *= k;
             }
             Shape::Line { from, to, width, .. } => {
@@ -284,28 +286,39 @@ impl Painter {
     }
 
     pub fn rounded(&mut self, rect: Rect, radii: [f32; 4], fill: Color, border: Color, border_width: f32) {
-        let (fill, border) = (fill.fade(self.alpha), border.fade(self.alpha));
-        if rect.w > 0.0 && rect.h > 0.0 && (fill.a > 0 || (border.a > 0 && border_width > 0.0)) {
-            self.push(Shape::Box { rect, radii, fill, border, border_width });
+        self.framed(rect, radii, (fill, None), border, border_width.into());
+    }
+
+    fn framed(&mut self, r: Rect, radii: [f32; 4], fill: (Color, Option<Color>), border: Color, border_width: Sides) {
+        let alpha = self.alpha;
+        let (fill, gradient, border) = (fill.0.fade(alpha), fill.1.map(|c| c.fade(alpha)), border.fade(alpha));
+        let filled = fill.a > 0 || gradient.is_some_and(|c| c.a > 0);
+        if r.w > 0.0 && r.h > 0.0 && (filled || (border.a > 0 && border_width != Sides::default())) {
+            self.push(Shape::Box { rect: r, radii, fill, gradient, border, border_width });
         }
     }
 
     /// Draws the background and border of a [`Style`].
     pub fn style(&mut self, rect: Rect, s: &Style) {
         if let Some(c) = s.shadow {
-            self.shadow(rect.translate(vec2(0.0, 5.0)), s.radius, 18.0, c);
+            let radii = s.radius.map(|r| if r > 0.0 { (r + c.spread).max(0.0) } else { 0.0 });
+            self.cast(rect.inset(-c.spread).translate(c.offset), radii.into(), c.blur, c.color);
         }
-        self.rounded(rect, [s.radius; 4], s.fill, s.border, s.border_width);
+        self.framed(rect, s.radius.into(), (s.fill, s.gradient), s.border, s.border_width);
         if s.lip > 0.0 {
-            let inner = rect.inset(s.border_width);
-            let r = (s.radius - s.border_width).max(0.0);
+            let inner = rect.inset_by(s.border_width);
+            let [.., right, left] = <[f32; 4]>::from(s.radius.inside(s.border_width.bottom));
             let lip = Rect::new(inner.x, inner.bottom() - s.lip, inner.w, s.lip);
-            self.rounded(lip, [0.0, 0.0, r, r], s.text.fade(0.16), Color::TRANSPARENT, 0.0);
+            self.rounded(lip, [0.0, 0.0, right, left], s.text.fade(0.16), Color::TRANSPARENT, 0.0);
         }
     }
 
     pub fn shadow(&mut self, rect: Rect, radius: f32, blur: f32, color: Color) {
-        self.push(Shape::Shadow { rect, radius, blur, color: color.fade(self.alpha) });
+        self.cast(rect, [radius; 4], blur, color);
+    }
+
+    fn cast(&mut self, rect: Rect, radii: [f32; 4], blur: f32, color: Color) {
+        self.push(Shape::Shadow { rect, radii, blur, color: color.fade(self.alpha) });
     }
 
     pub fn line(&mut self, from: Vec2, to: Vec2, width: f32, color: Color) {

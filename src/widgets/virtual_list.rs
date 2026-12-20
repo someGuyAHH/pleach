@@ -11,7 +11,7 @@ use std::{
 use crate::{
     cx::Cx,
     draw::Painter,
-    geom::{Color, Rect, Vec2, vec2},
+    geom::{Color, Rect, Sides, Vec2, vec2},
     scene::{IntoNode, Scene},
     signal::Signal,
     theme::{Part, State},
@@ -659,15 +659,22 @@ fn is_popup(cx: &Cx) -> bool {
     cx.ui.parent(cx.id()).is_none()
 }
 
+/// What a popup has around its rows.
+fn popup_edge(cx: &Cx) -> Sides {
+    if !is_popup(cx) {
+        return Sides::default();
+    }
+    let s = cx.style(Part::Popup, State::default());
+    s.border_width + s.padding
+}
+
 impl Widget for VirtualList {
     fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
-        let edge = if is_popup(cx) { cx.style(Part::Popup, State::default()).border_width + 2.0 } else { 0.0 };
-        vec2(110.0, self.count.clamp(1, 3) as f32 * self.height + edge * 2.0)
+        vec2(110.0, self.count.clamp(1, 3) as f32 * self.height + popup_edge(cx).height())
     }
 
     fn arrange(&mut self, cx: &mut Cx) {
-        let edge = if is_popup(cx) { cx.style(Part::Popup, State::default()).border_width + 2.0 } else { 0.0 };
-        self.view = cx.rect().inset(edge);
+        self.view = cx.rect().inset_by(popup_edge(cx));
         for r in &self.rows {
             cx.place_in(r.node, self.row_rect(r.index));
         }
@@ -687,7 +694,7 @@ impl Widget for VirtualList {
         for i in self.in_sight() {
             let r = self.row_rect(i).snapped(cx.ui.scale());
             if self.selected.contains(&i) {
-                p.rounded(r, [hover.radius; 4], accent.fade(0.2), Color::TRANSPARENT, 0.0);
+                p.rounded(r, hover.radius.into(), accent.fade(0.2), Color::TRANSPARENT, 0.0);
                 p.fill(Rect { w: 3.0, ..r }, accent);
             }
             if self.hot == Some(i) {
@@ -704,14 +711,14 @@ impl Widget for VirtualList {
         if let Some(i) = self.current.filter(|_| cx.has_focus() && cx.ui.keyboard_focus()) {
             let r = self.row_rect(i).snapped(cx.ui.scale());
             let radius = cx.style(Part::Item, State::default()).radius;
-            p.rounded(r, [radius; 4], Color::TRANSPARENT, accent, 2.0);
+            p.rounded(r, radius.into(), Color::TRANSPARENT, accent, 2.0);
         }
         p.pop_clip();
         let place = cx.ui.drop_place(cx.id());
         if let Some(Place::Row(i)) = place {
             let r = self.row_rect(i).snapped(cx.ui.scale());
             let radius = cx.style(Part::Item, State::default()).radius;
-            p.clipped(self.view, |p| p.rounded(r, [radius; 4], accent.fade(0.2), accent, 2.0));
+            p.clipped(self.view, |p| p.rounded(r, radius.into(), accent.fade(0.2), accent, 2.0));
         }
         if let Some(Place::Gap(gap)) = place {
             let r = self.row_rect(gap);

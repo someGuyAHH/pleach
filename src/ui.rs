@@ -2025,7 +2025,7 @@ impl Ui {
         let style = theme.style(Part::Tooltip, "", State::default());
         let font = theme.font_for(&style);
         let t = self.text.layout(text, &font, Some(320.0));
-        let size = t.size() + vec2(16.0, 8.0);
+        let size = t.size() + style.padding.size();
         let mut pos = at + vec2(10.0, 20.0);
         if pos.y + size.y > self.size.y {
             pos.y = at.y - size.y - 6.0;
@@ -2033,7 +2033,7 @@ impl Ui {
         pos.x = pos.x.min(self.size.x - size.x - 4.0).max(4.0);
         let rect = Rect::at(pos, size).snapped(self.scale);
         p.style(rect, &style);
-        p.text(&t, rect.pos() + vec2(8.0, 4.0), style.text);
+        p.text(&t, rect.pos() + vec2(style.padding.left, style.padding.top), style.text);
     }
 }
 

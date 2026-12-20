@@ -16,7 +16,7 @@ use glow::HasContext;
 
 use crate::{
     draw::{DrawList, Icon, Shape, Texture, TextureData},
-    geom::{Color, Rect, Vec2},
+    geom::{Color, Rect, Sides, Vec2},
     render::{
         atlas::Shelves,
         views::{GlLoader, Views},
@@ -33,10 +33,11 @@ layout(location = 3) in vec4 a_params;
 layout(location = 4) in vec4 a_clip;
 layout(location = 5) in vec4 a_fill;
 layout(location = 6) in vec4 a_border;
+layout(location = 7) in vec4 a_fill2;
 uniform vec2 u_size;
 out vec2 v_pos;
 out vec2 v_uv;
-flat out vec4 v_rect, v_aux, v_radii, v_params, v_clip, v_fill, v_border;
+flat out vec4 v_rect, v_aux, v_radii, v_params, v_clip, v_fill, v_border, v_fill2;
 
 void main() {
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
@@ -46,7 +47,7 @@ void main() {
     v_pos = a_rect.xy - pad + corner * (a_rect.zw + 2.0 * pad);
     v_uv = mix(a_aux.xy, a_aux.zw, corner);
     v_rect = a_rect; v_aux = a_aux; v_radii = a_radii; v_params = a_params;
-    v_clip = a_clip; v_fill = a_fill; v_border = a_border;
+    v_clip = a_clip; v_fill = a_fill; v_border = a_border; v_fill2 = a_fill2;
     gl_Position = vec4((v_pos / u_size * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0);
 }
 "#;
@@ -54,7 +55,7 @@ void main() {
 const FRAGMENT: &str = r#"#version 330 core
 in vec2 v_pos;
 in vec2 v_uv;
-flat in vec4 v_rect, v_aux, v_radii, v_params, v_clip, v_fill, v_border;
+flat in vec4 v_rect, v_aux, v_radii, v_params, v_clip, v_fill, v_border, v_fill2;
 uniform sampler2D u_atlas;
 uniform sampler2D u_image;
 out vec4 color;
@@ -83,7 +84,14 @@ void main() {
     if (kind == 0) {
         float d = box(p, half_size, v_radii);
         vec4 c = premul(v_fill);
-        if (v_params.x > 0.0) c = mix(c, premul(v_border), clamp(d + v_params.x + 0.5, 0.0, 1.0));
+        if (v_fill2 != v_fill) c = mix(c, premul(v_fill2), clamp(p.y / v_rect.w + 0.5, 0.0, 1.0));
+        if (v_params.w > 0.0) {
+            // Sides differ. One without a border moves out of the way, or its soft edge would show it.
+            vec4 w = mix(v_aux, vec4(-1.0), equal(v_aux, vec4(0.0)));
+            vec4 r = max(v_radii - max(w.xzzx, w.yyww), 0.0) * vec4(greaterThan(v_radii, vec4(0.0)));
+            float inner = box(p - (w.xy - w.zw) * 0.5, half_size - (w.xy + w.zw) * 0.5, r);
+            c = mix(c, premul(v_border), clamp(inner + 0.5, 0.0, 1.0));
+        } else if (v_params.x > 0.0) c = mix(c, premul(v_border), clamp(d + v_params.x + 0.5, 0.0, 1.0));
         color = c * clamp(0.5 - d, 0.0, 1.0);
     } else if (kind == 1) {
         float d = box(p, half_size, v_radii);
@@ -123,15 +131,17 @@ enum Kind {
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
 struct Quad {
     rect: [f32; 4],
-    /// Texture coordinates, or the two ends of a line.
+    /// Texture coordinates, the two ends of a line, or borders that differ.
     aux: [f32; 4],
     radii: [f32; 4],
-    /// Border or line width, blur, kind, and 1.0 for letters that need smoothing.
+    /// Border or line width, blur, kind, and 1.0 for letters that need smoothing or borders that differ.
     params: [f32; 4],
     /// Left, top, right, bottom.
     clip: [f32; 4],
     fill: [u8; 4],
     border: [u8; 4],
+    /// The colour of a box at its bottom.
+    fill2: [u8; 4],
 }
 
 /// Where a glyph sits in the atlas, and how to position it.
@@ -229,7 +239,7 @@ impl GlRenderer {
 
             let (vao, vbo) = (gl.create_vertex_array()?, gl.create_buffer()?);
             gl.bind_vertex_array(Some(vao));
-            for i in 0..7 {
+            for i in 0..8 {
                 gl.enable_vertex_attrib_array(i);
                 gl.vertex_attrib_divisor(i, 1);
             }
@@ -345,7 +355,7 @@ impl GlRenderer {
                         (base + i * 16) as i32,
                     );
                 }
-                for i in 0..2 {
+                for i in 0..3 {
                     let at = (base + 80 + i * 4) as i32;
                     gl.vertex_attrib_pointer_f32(5 + i as u32, 4, glow::UNSIGNED_BYTE, true, stride as i32, at);
                 }
@@ -371,16 +381,22 @@ impl GlRenderer {
                 ..Quad::default()
             };
             match &item.shape {
-                Shape::Box { rect, radii, fill, border, border_width } => {
+                Shape::Box { rect, radii, fill, gradient, border, border_width } => {
                     let mut q = quad(Kind::Box, *rect, *fill);
                     q.radii = radii.map(|r| r * s);
-                    q.params[0] = (border_width * s).round();
+                    let w = border_width.map(|w| (w * s).round());
+                    if w == Sides::all(w.left) {
+                        q.params[0] = w.left;
+                    } else {
+                        (q.aux, q.params[3]) = ([w.left, w.top, w.right, w.bottom], 1.0);
+                    }
+                    q.fill2 = bytes(gradient.unwrap_or(*fill));
                     q.border = bytes(*border);
                     self.quads.push(q);
                 }
-                Shape::Shadow { rect, radius, blur, color } => {
+                Shape::Shadow { rect, radii, blur, color } => {
                     let mut q = quad(Kind::Shadow, *rect, *color);
-                    q.radii = [radius * s; 4];
+                    q.radii = radii.map(|r| r * s);
                     q.params[1] = blur * s;
                     self.quads.push(q);
                 }

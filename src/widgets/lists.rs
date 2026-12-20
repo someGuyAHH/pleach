@@ -3,7 +3,7 @@
 use crate::{
     cx::Cx,
     draw::Painter,
-    geom::{Rect, Vec2, vec2},
+    geom::{Rect, Sides, Vec2, vec2},
     layout::Align,
     signal::Signal,
     theme::{Part, State, Style},
@@ -14,6 +14,9 @@ use crate::{
         settings,
     },
 };
+
+/// The padding of fields is for text. Rows have their own.
+const LIST_PADDING: Sides = Sides::all(2.0);
 
 /// Rows, scrolling and hover, shared by both lists.
 #[derive(Clone, Debug, Default)]
@@ -29,8 +32,8 @@ impl Rows {
     }
 
     /// The part of the widget that shows rows, inside the border.
-    fn view(cx: &Cx, s: &Style) -> Rect {
-        cx.rect().inset(s.border_width + 2.0)
+    fn view(cx: &Cx, s: &Style, padding: Sides) -> Rect {
+        cx.rect().inset_by(s.border_width + padding)
     }
 
     fn content(&self, cx: &Cx) -> f32 {
@@ -62,7 +65,7 @@ impl Rows {
             let row = Rect::new(view.x, view.y + i as f32 * h - self.scroll.offset, w, h).snapped(cx.ui.scale());
             let s = cx.style(Part::Item, State { on: current == Some(i), hovered: hot == Some(i), ..State::default() });
             p.style(row, &s);
-            cx.draw_text(p, text, row.inset_xy(8.0, 0.0), &s, Align::Start);
+            cx.draw_text(p, text, row.inset_by(s.padding), &s, Align::Start);
         }
         p.pop_clip();
         self.scroll.draw(cx, p, view, content);
@@ -165,12 +168,12 @@ impl ItemList {
 impl Widget for ItemList {
     fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
         let s = cx.style(Part::Field, State::default());
-        vec2(110.0, Rows::height(cx) * 3.0 + (s.border_width + 2.0) * 2.0)
+        vec2(110.0, Rows::height(cx) * 3.0 + (s.border_width + LIST_PADDING).height())
     }
 
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
         let s = cx.style(Part::Field, cx.state());
-        let view = Rows::view(cx, &s);
+        let view = Rows::view(cx, &s, LIST_PADDING);
         if std::mem::take(&mut self.reveal)
             && let Some(i) = self.selected
         {
@@ -182,7 +185,7 @@ impl Widget for ItemList {
     }
 
     fn event(&mut self, cx: &mut Cx, e: &Event) -> bool {
-        let view = Rows::view(cx, &cx.style(Part::Field, State::default()));
+        let view = Rows::view(cx, &cx.style(Part::Field, State::default()), LIST_PADDING);
         if self.rows.event(cx, e, view) {
             return true;
         }
@@ -261,13 +264,13 @@ impl Widget for PopupMenu {
     fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
         let (item, s) = (cx.style(Part::Item, State::default()), cx.style(Part::Popup, State::default()));
         let widest = self.rows.items.iter().map(|i| cx.shape(i, &item, None).size().x).fold(0.0, f32::max);
-        let edge = (s.border_width + 2.0) * 2.0;
-        vec2(widest + 24.0 + edge, self.rows.content(cx) + edge)
+        let edge = (s.border_width + s.padding).size();
+        vec2(widest + item.padding.width() + 8.0 + edge.x, self.rows.content(cx) + edge.y)
     }
 
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
         let s = cx.style(Part::Popup, State::default());
-        let view = Rows::view(cx, &s);
+        let view = Rows::view(cx, &s, s.padding);
         if !std::mem::replace(&mut self.shown, true)
             && let Some(i) = self.current
         {
@@ -278,7 +281,8 @@ impl Widget for PopupMenu {
     }
 
     fn event(&mut self, cx: &mut Cx, e: &Event) -> bool {
-        let view = Rows::view(cx, &cx.style(Part::Popup, State::default()));
+        let s = cx.style(Part::Popup, State::default());
+        let view = Rows::view(cx, &s, s.padding);
         let scrolled = self.rows.event(cx, e, view);
         if let Event::Move { .. } = e
             && self.rows.hot.is_some()

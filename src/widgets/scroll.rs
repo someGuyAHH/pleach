@@ -70,8 +70,9 @@ impl Scroll {
             let thumb = self.turn_rect(thumb);
             let st = State { hovered: self.hovered, pressed: self.grab.is_some(), ..State::default() };
             let s = cx.theme().style(Part::ScrollThumb, "", st);
-            let s = cx.smooth_style(if self.sideways { "scroll sideways" } else { "scroll" }, s);
-            p.rounded(thumb, [s.radius.min(thumb.w.min(thumb.h) / 2.0); 4], s.fill, s.border, s.border_width);
+            let mut s = cx.smooth_style(if self.sideways { "scroll sideways" } else { "scroll" }, s);
+            s.radius = s.radius.at_most(thumb.w.min(thumb.h) / 2.0);
+            p.style(thumb, &s);
         }
     }
 

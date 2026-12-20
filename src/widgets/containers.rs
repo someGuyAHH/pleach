@@ -3,7 +3,7 @@
 use crate::{
     cx::Cx,
     draw::Painter,
-    geom::{Rect, Vec2, vec2},
+    geom::{Rect, Sides, Vec2, vec2},
     layout::{Align, GridTracks, Track, stretch, with_gaps},
     signal::Signal,
     theme::{Part, State},
@@ -214,8 +214,8 @@ impl Widget for FlowContainer {
     }
 }
 
-fn arrange_inset(cx: &mut Cx, d: f32) {
-    let inner = cx.rect().inset(d);
+fn arrange_inset(cx: &mut Cx, d: Sides) {
+    let inner = cx.rect().inset_by(d);
     for c in cx.children() {
         cx.place_in(c, inner);
     }
@@ -247,7 +247,7 @@ impl Widget for MarginContainer {
     }
 
     fn arrange(&mut self, cx: &mut Cx) {
-        arrange_inset(cx, self.margin);
+        arrange_inset(cx, self.margin.into());
     }
 
     fn catches_mouse(&self) -> bool {
@@ -271,15 +271,14 @@ impl PanelContainer {
         into padding: Option<f32>, set_padding, get_padding;
     }
 
-    fn inset(&self, cx: &Cx) -> f32 {
-        self.padding.unwrap_or(cx.theme().gap + 4.0)
+    fn inset(&self, cx: &Cx) -> Sides {
+        self.padding.map_or_else(|| cx.style(Part::Panel, State::default()).padding, Sides::all)
     }
 }
 
 impl Widget for PanelContainer {
     fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
-        let d = self.inset(cx) * 2.0;
-        cx.largest_min() + vec2(d, d)
+        cx.largest_min() + self.inset(cx).size()
     }
 
     fn arrange(&mut self, cx: &mut Cx) {

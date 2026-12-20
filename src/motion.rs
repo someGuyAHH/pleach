@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     geom::{Color, Rect, Vec2, vec2},
-    theme::Style,
+    theme::{Shadow, Style},
     ui::Ui,
     widget::NodeId,
 };
@@ -187,13 +187,29 @@ impl Value {
 fn mix_styles(a: &Style, b: &Style, t: f32) -> Style {
     let shadow = match (a.shadow, b.shadow) {
         (None, None) => None,
-        (a, b) => Some(blend(a.unwrap_or_default(), b.unwrap_or_default(), t)),
+        (a, b) => {
+            // One that comes or goes stays in its place and only fades.
+            let gone = |s: Shadow| Shadow { color: Color::TRANSPARENT, ..s };
+            let (a, b) = (a.or(b.map(gone)).unwrap_or_default(), b.or(a.map(gone)).unwrap_or_default());
+            Some(Shadow {
+                color: blend(a.color, b.color, t),
+                offset: a.offset + (b.offset - a.offset) * t,
+                blur: mix(a.blur, b.blur, t),
+                spread: mix(a.spread, b.spread, t),
+            })
+        }
+    };
+    let gradient = match (a.gradient, b.gradient) {
+        (None, None) => None,
+        (x, y) => Some(blend(x.unwrap_or(a.fill), y.unwrap_or(b.fill), t)),
     };
     Style {
         fill: blend(a.fill, b.fill, t),
         border: blend(a.border, b.border, t),
-        border_width: mix(a.border_width, b.border_width, t),
-        radius: mix(a.radius, b.radius, t),
+        gradient,
+        border_width: a.border_width.mix(b.border_width, t),
+        radius: a.radius.mix(b.radius, t),
+        padding: b.padding,
         lip: mix(a.lip, b.lip, t),
         shadow,
         text: blend(a.text, b.text, t),

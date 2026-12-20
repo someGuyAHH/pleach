@@ -129,6 +129,12 @@ impl Rect {
         Rect::new(self.x + dx, self.y + dy, (self.w - dx * 2.0).max(0.0), (self.h - dy * 2.0).max(0.0))
     }
 
+    /// Takes something off every side. Never goes below zero size.
+    pub fn inset_by(self, s: Sides) -> Rect {
+        let (w, h) = (self.w - s.width(), self.h - s.height());
+        Rect::new(self.x + s.left, self.y + s.top, w.max(0.0), h.max(0.0))
+    }
+
     pub fn translate(self, d: Vec2) -> Rect {
         Rect::new(self.x + d.x, self.y + d.y, self.w, self.h)
     }
@@ -148,6 +154,122 @@ impl Rect {
         let r = |v: f32| (v * scale).round() / scale;
         let (x, y) = (r(self.x), r(self.y));
         Rect::new(x, y, r(self.right()) - x, r(self.bottom()) - y)
+    }
+}
+
+/// A length for each side of a rectangle. `4.0.into()` sets all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sides {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Sides {
+    pub const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        Sides { left, top, right, bottom }
+    }
+
+    pub const fn all(v: f32) -> Self {
+        Sides::new(v, v, v, v)
+    }
+
+    /// `x` for the left and right, `y` for the top and bottom.
+    pub const fn xy(x: f32, y: f32) -> Self {
+        Sides::new(x, y, x, y)
+    }
+
+    /// Left and right together.
+    pub fn width(self) -> f32 {
+        self.left + self.right
+    }
+
+    /// Top and bottom together.
+    pub fn height(self) -> f32 {
+        self.top + self.bottom
+    }
+
+    pub fn size(self) -> Vec2 {
+        vec2(self.width(), self.height())
+    }
+
+    pub(crate) fn map(self, f: impl Fn(f32) -> f32) -> Self {
+        Sides::new(f(self.left), f(self.top), f(self.right), f(self.bottom))
+    }
+
+    pub(crate) fn mix(self, o: Self, t: f32) -> Self {
+        let m = |a: f32, b: f32| a + (b - a) * t;
+        Sides::new(m(self.left, o.left), m(self.top, o.top), m(self.right, o.right), m(self.bottom, o.bottom))
+    }
+}
+
+impl From<f32> for Sides {
+    fn from(v: f32) -> Self {
+        Sides::all(v)
+    }
+}
+
+impl Add for Sides {
+    type Output = Sides;
+    fn add(self, o: Sides) -> Sides {
+        Sides::new(self.left + o.left, self.top + o.top, self.right + o.right, self.bottom + o.bottom)
+    }
+}
+
+/// A radius for each corner of a rectangle. `4.0.into()` sets all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Corners {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
+
+impl Corners {
+    /// Clockwise from the top left.
+    pub const fn new(top_left: f32, top_right: f32, bottom_right: f32, bottom_left: f32) -> Self {
+        Corners { top_left, top_right, bottom_right, bottom_left }
+    }
+
+    pub const fn all(v: f32) -> Self {
+        Corners::new(v, v, v, v)
+    }
+
+    pub fn max(self) -> f32 {
+        <[f32; 4]>::from(self).into_iter().fold(0.0, f32::max)
+    }
+
+    /// No corner rounder than `v`.
+    pub fn at_most(self, v: f32) -> Self {
+        self.map(|r| r.min(v))
+    }
+
+    /// The corners of a box that is smaller by `d` on every side.
+    pub fn inside(self, d: f32) -> Self {
+        self.map(|r| (r - d).max(0.0))
+    }
+
+    pub(crate) fn map(self, f: impl Fn(f32) -> f32) -> Self {
+        Corners::new(f(self.top_left), f(self.top_right), f(self.bottom_right), f(self.bottom_left))
+    }
+
+    pub(crate) fn mix(self, o: Self, t: f32) -> Self {
+        let (a, b) = (<[f32; 4]>::from(self), <[f32; 4]>::from(o));
+        let [tl, tr, br, bl] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+        Corners::new(tl, tr, br, bl)
+    }
+}
+
+impl From<f32> for Corners {
+    fn from(v: f32) -> Self {
+        Corners::all(v)
+    }
+}
+
+impl From<Corners> for [f32; 4] {
+    fn from(c: Corners) -> Self {
+        [c.top_left, c.top_right, c.bottom_right, c.bottom_left]
     }
 }
 

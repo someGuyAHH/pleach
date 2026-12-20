@@ -91,7 +91,7 @@ impl TextEdit {
     }
 
     fn page(&self, cx: &mut Cx, s: &Style) -> Page {
-        let view = cx.rect().inset_xy(8.0 + s.border_width, 5.0 + s.border_width);
+        let view = cx.rect().inset_by(s.padding + s.border_width).inset_xy(0.0, 5.0);
         let lay = |cx: &mut Cx, w: f32| {
             let (mut start, mut y, mut paras) = (0, 0.0, Vec::new());
             for line in self.ed.text().split('\n') {
@@ -112,7 +112,7 @@ impl TextEdit {
 
     /// The scroll bar hugs the frame instead of the text.
     fn bar(cx: &Cx, s: &Style, page: &Page) -> Rect {
-        Rect { x: page.view.x, w: cx.rect().right() - s.border_width - page.view.x, ..page.view }
+        Rect { x: page.view.x, w: cx.rect().right() - s.border_width.right - page.view.x, ..page.view }
     }
 
     /// Keys that depend on how the text is laid out.
@@ -156,7 +156,7 @@ impl TextEdit {
 impl Widget for TextEdit {
     fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
         let s = cx.style(Part::Field, State::default());
-        vec2(120.0, cx.theme().body().line_height() * 3.0 + 10.0 + s.border_width * 2.0)
+        vec2(120.0, cx.theme().body().line_height() * 3.0 + 10.0 + (s.padding + s.border_width).height())
     }
 
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {

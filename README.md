@@ -225,6 +225,22 @@ let theme = Theme::ledger()
 
 Pass it to `App::theme`, or to `ui.set_theme` while running. `ui.set_theme_for` covers one part of the tree. A node picks a variation by name with `variation`: `primary` and `flat` for buttons, and `heading` and `muted` for labels, are built in. For a one-off change, set `style` on the node.
 
+A style has a fill, which can change into a second colour towards the bottom (`gradient`), a border, round corners, padding and a shadow. Corners and sides can all be the same or differ:
+
+```rust
+use pleach::prelude::*;
+
+let card = StyleOverride {
+    gradient: Some(Color::hex(0xe8e4e2)),
+    radius: Some(Corners::new(8.0, 8.0, 0.0, 0.0)),
+    border_width: Some(Sides::new(0.0, 0.0, 0.0, 2.0)),
+    padding: Some(16.0.into()),
+    shadow: Some(Shadow { color: Color::BLACK.fade(0.2), offset: vec2(0.0, 2.0), blur: 6.0, spread: 0.0 }),
+    ..StyleOverride::default()
+};
+let panel = PanelContainer::new().style(card);
+```
+
 The default font is Atkinson Hyperlegible Next, which is included.
 
 Letters that the theme's font does not have come from the fonts installed on the computer. Finding them can take seconds the first time, so that happens on another thread: those letters stay blank until then, and the rest of the window goes on. If you expect such text, for example Japanese titles, call `ui.load_system_fonts()` at the start.
