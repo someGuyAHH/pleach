@@ -30,8 +30,13 @@ type BaseFn = fn() -> Theme;
 type StateFn = fn(&State) -> bool;
 type ToneFn = fn(&Palette) -> Color;
 
-const BASES: [(&str, BaseFn); 4] =
-    [("ledger", Theme::ledger), ("petrol", Theme::petrol), ("brick", Theme::brick), ("pebble", Theme::pebble)];
+const BASES: [(&str, BaseFn); 5] = [
+    ("ledger", Theme::ledger),
+    ("ember", Theme::ember),
+    ("petrol", Theme::petrol),
+    ("brick", Theme::brick),
+    ("pebble", Theme::pebble),
+];
 
 const PARTS: [(&str, Part); 15] = [
     ("button", Part::Button),

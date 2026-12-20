@@ -12,7 +12,7 @@ pub fn build(ui: &mut Ui) {
                 VBoxContainer {
                     HBoxContainer {
                         Label { text: "Theme" }
-                        OptionButton { name: "Look", items: ["Ledger", "Petrol", "Brick", "Pebble"], selected: 0 }
+                        OptionButton { name: "Look", items: ["Ledger", "Petrol", "Brick", "Pebble", "Ember"], selected: 0 }
                         OptionButton { name: "Mode", items: ["Follow system", "Light", "Dark"], selected: 0 }
                     }
                     TabContainer {
@@ -110,6 +110,7 @@ pub fn build(ui: &mut Ui) {
                 Some(1) => Theme::petrol(),
                 Some(2) => Theme::brick(),
                 Some(3) => Theme::pebble(),
+                Some(4) => Theme::ember(),
                 _ => Theme::ledger(),
             };
             let mode = match ui[mode].get_selected() {

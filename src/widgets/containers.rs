@@ -604,14 +604,18 @@ impl Widget for TabContainer {
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
         let (r, t, st) = (cx.rect(), cx.theme(), cx.state());
         let line = t.border.max(1.0);
-        p.fill(Rect::new(r.x, r.y + t.control_height - line, r.w, line), t.palette.edge);
+        let under = cx.style(Part::Tab, State::default()).border;
+        let under = if under.a > 0 { under } else { t.palette.edge };
+        p.fill(Rect::new(r.x, r.y + t.control_height - line, r.w, line), under);
         for (i, (title, tab)) in self.tabs(cx).into_iter().enumerate() {
             let on = i == self.current;
             let s = cx.style(Part::Tab, State { on, hovered: st.hovered && self.hot == Some(i), ..st });
             let s = cx.smooth_style_at("tab", i, s);
             cx.draw_text(p, &title, tab, &s, Align::Center);
             let mark = line + 1.0;
-            p.fill(Rect::new(tab.x, tab.bottom() - mark, tab.w, mark), s.border);
+            if s.border != under {
+                p.fill(Rect::new(tab.x, tab.bottom() - mark, tab.w, mark), s.border);
+            }
         }
     }
 

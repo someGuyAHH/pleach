@@ -196,3 +196,59 @@ fn sliders_and_lists_take_part() {
     list.set_selected([1]);
     assert!(fills(theme, list).contains(&GREEN));
 }
+
+#[test]
+fn padding_makes_the_parts_of_a_slider_smaller() {
+    let slider = |theme: Theme, vertical: bool| {
+        let mut t = Harness::new(100.0, 100.0);
+        t.ui.set_theme(theme);
+        let root = t.ui.root();
+        if vertical {
+            t.ui.add(root, VSlider::new(0.0, 100.0, 50.0));
+        } else {
+            t.ui.add(root, HSlider::new(0.0, 100.0, 50.0));
+        }
+        let all = boxes(&mut t);
+        let sizes = all.iter().filter_map(|s| if let Shape::Box { rect, .. } = s { Some(rect.size()) } else { None });
+        let sizes: Vec<_> = sizes.collect();
+        // The first one is the background of the window.
+        (sizes[1], *sizes.last().unwrap())
+    };
+    let usual = slider(Theme::ledger(), false);
+    assert_eq!((usual.0.y, usual.1), (6.0, vec2(14.0, 20.0)));
+    let small = Theme::ledger()
+        .part(Part::Groove, |_, _, s| s.padding = Sides::xy(0.0, 1.0))
+        .part(Part::Thumb, |_, _, s| s.padding = Sides::xy(0.0, 3.0));
+    let across = slider(small.clone(), false);
+    assert_eq!((across.0.y, across.1), (4.0, vec2(14.0, 14.0)));
+    let up = slider(small, true);
+    assert_eq!((up.0.x, up.1), (4.0, vec2(14.0, 14.0)), "turned along with the slider");
+    let ember = slider(Theme::ember(), false);
+    assert_eq!((ember.0.y, ember.1), (4.0, vec2(14.0, 14.0)), "a thin track and a round handle");
+}
+
+#[test]
+fn themes_colour_the_line_under_tabs() {
+    let line = |theme: Theme| {
+        let mut t = Harness::new(200.0, 100.0);
+        t.ui.set_theme(theme);
+        let root = t.ui.root();
+        let tabs = t.ui.add(root, TabContainer::new());
+        for name in ["One", "Two"] {
+            t.ui.add(tabs, Control.name(name));
+        }
+        let all = boxes(&mut t).into_iter();
+        let all = all.filter_map(|s| if let Shape::Box { rect, fill, .. } = s { Some((rect.w, fill)) } else { None });
+        all.skip(1).collect::<Vec<_>>()
+    };
+    let usual = Theme::ledger();
+    let drawn = line(usual.clone());
+    assert_eq!(drawn[0], (200.0, usual.palette.edge));
+    let pink = line(usual.part(Part::Tab, |_, st, s| {
+        if !st.on {
+            s.border = PINK;
+        }
+    }));
+    assert_eq!(pink[0], (200.0, PINK));
+    assert_eq!(pink.len(), drawn.len(), "nothing extra below the other tab");
+}

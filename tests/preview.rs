@@ -71,7 +71,8 @@ fn every_node_in_the_library_has_a_page() {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.starts_with(char::is_uppercase) && !not_nodes.contains(w))
         .collect();
-    assert_eq!(nodes.len(), preview::PAGES.len());
+    // Two pages are about looks instead.
+    assert_eq!(nodes.len() + 2, preview::PAGES.len());
     for n in nodes {
         assert!(preview::PAGES.iter().any(|p| p.name == n), "{n} has no page");
     }
@@ -425,7 +426,8 @@ fn text_of_button(t: &Harness, p: NodeId, name: &str) -> String {
 #[test]
 fn every_node_is_in_the_reference() {
     let reference = include_str!("../docs/nodes.md");
-    for p in preview::PAGES {
+    // The README has those on looks.
+    for p in preview::PAGES.iter().filter(|p| !["Themes", "Shaders"].contains(&p.name)) {
         assert!(reference.contains(&format!("\n### {}\n", p.name)), "docs/nodes.md has no section on {}", p.name);
     }
 }
@@ -440,6 +442,40 @@ fn gl_view_asks_for_frames_until_the_speed_is_zero() {
     t.ui[speed].set_value(0.0);
     t.ui.paint();
     t.advance(Duration::from_millis(100));
+    assert!(!t.ui.needs_redraw());
+}
+
+/// Replaces what is in a text field of a page.
+fn retype(t: &mut Harness, p: NodeId, name: &str, text: &str) {
+    click(t, p, name);
+    t.key_with(Key::Char('a'), Mods::CTRL);
+    t.type_text(text);
+}
+
+#[test]
+fn themes_change_as_you_type() {
+    let (mut t, p) = page("Themes");
+    let sample = t.ui.find(p, "Sample").unwrap();
+    assert_eq!(text(&t, p, "Problem"), "");
+    let before = t.ui.theme_of(sample).palette;
+    retype(&mut t, p, "Text", "radius = 11");
+    assert_eq!(t.ui.theme_of(sample).radius, 11.0);
+    assert_ne!(t.ui.theme_of(sample).palette, before);
+    t.type_text("\nradios = 3");
+    assert!(text(&t, p, "Problem").starts_with("line 2"), "{}", text(&t, p, "Problem"));
+    assert_eq!(t.ui.theme_of(sample).radius, 11.0);
+    assert_eq!(t.ui.theme().radius, 0.0, "only the sample");
+}
+
+#[test]
+fn shaders_run_as_you_type() {
+    let (mut t, p) = page("Shaders");
+    t.ui.set_motion(true);
+    t.ui.paint();
+    assert!(t.ui.needs_redraw(), "the first one moves");
+    retype(&mut t, p, "Text", "vec4 paint(vec2 uv, vec4 base) { return base; }");
+    t.ui.set_motion(false);
+    t.ui.paint();
     assert!(!t.ui.needs_redraw());
 }
 

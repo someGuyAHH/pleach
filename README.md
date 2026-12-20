@@ -206,7 +206,7 @@ Every app can be zoomed from 50% to 300% with Ctrl+Plus and Ctrl+Minus, and Ctrl
 
 ## Themes
 
-`Theme::ledger()` is the default. `petrol()`, `brick()` and `pebble()` look quite different from it. All of them have a light and a dark palette and follow the desktop unless you choose a mode.
+`Theme::ledger()` is the default. `ember()` is calmer, with a vivid red on near-black or warm off-white. `petrol()`, `brick()` and `pebble()` look quite different again. All of them have a light and a dark palette and follow the desktop unless you choose a mode.
 
 ```rust
 use pleach::prelude::*;
@@ -282,9 +282,9 @@ fill = mix(raised, accent, 14%)
 text = accent
 ```
 
-- **Top:** `base` (`ledger`, `petrol`, `brick` or `pebble`), `mode` (`system`, `light` or `dark`), `accent` (one colour, or one for light and one for dark), `light` and `dark` (four colours: background, raised surface, field, text), `font`, `font_size`, `radius`, `border`, `control_height`, `gap`, `buttons` (`outlined`, `raised` or `filled`) and `transition` in milliseconds.
+- **Top:** `base` (`ledger`, `ember`, `petrol`, `brick` or `pebble`), `mode` (`system`, `light` or `dark`), `accent` (one colour, or one for light and one for dark), `light` and `dark` (four colours: background, raised surface, field, text), `font`, `font_size`, `radius`, `border`, `control_height`, `gap`, `buttons` (`outlined`, `raised` or `filled`) and `transition` in milliseconds.
 - **Sections:** `[part]`, `[part:state]` or `[part.variation]`, also combined, like `[row:on:hover]`. The parts are `button`, `field`, `panel`, `popup`, `tooltip`, `item`, `row`, `label`, `check`, `track`, `groove`, `progress`, `thumb`, `scroll_thumb` and `tab`. The states are `hover`, `pressed`, `focused`, `disabled` and `on`. If several sections fit, the later one wins.
-- **In a section:** `fill`, `gradient` (top, bottom), `border`, `border_width`, `radius`, `padding`, `lip`, `shadow` (colour, x, y, blur, spread), `text`, `bold` (`yes` or `no`) and `font_size`. Sides and corners take one value or go clockwise from the top. Two values mean top and bottom, then left and right.
+- **In a section:** `fill`, `gradient` (top, bottom), `border`, `border_width`, `radius`, `padding` (makes the line and handle of a slider smaller), `lip`, `shadow` (colour, x, y, blur, spread), `text`, `bold` (`yes` or `no`) and `font_size`. Sides and corners take one value or go clockwise from the top. Two values mean top and bottom, then left and right.
 - **Colours:** `#rrggbb`, `#rrggbbaa`, `white`, `black`, `transparent`, or one from the palette: `panel`, `raised`, `field`, `ink`, `muted`, `line`, `edge`, `accent` and `on_accent`. `mix(a, b, 20%)` blends two, and `fade(a, 20%)` makes one see-through.
 
 A line that starts with `#` is a comment. A mistake gives an error with the number of its line.

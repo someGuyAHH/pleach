@@ -536,7 +536,7 @@ fn a_dialog_dims_only_what_is_behind(gpu: &mut Headless) {
 fn examples(gpu: &mut Headless) {
     /// Name, width, the example, and what to do with it first.
     type Shot = (&'static str, f32, fn(&mut Ui), fn(&mut Harness));
-    let shots: [Shot; 15] = [
+    let shots: [Shot; 19] = [
         ("hello", 400.0, hello::build, |_| {}),
         ("importer", 720.0, importer::build, |_| {}),
         ("importer-dark", 720.0, importer::build, |t| t.ui.set_system_dark(true)),
@@ -568,6 +568,16 @@ fn examples(gpu: &mut Headless) {
             t.key_with(Key::Home, Mods::SHIFT);
         }),
         ("gallery-lists", 720.0, gallery::build, |t| tab(t, 3)),
+        ("gallery-ember", 720.0, gallery::build, |t| t.ui.set_theme(Theme::ember().mode(ColorMode::Light))),
+        ("gallery-ember-dark", 720.0, gallery::build, |t| t.ui.set_theme(Theme::ember().mode(ColorMode::Dark))),
+        ("gallery-ember-values", 720.0, gallery::build, |t| {
+            t.ui.set_theme(Theme::ember().mode(ColorMode::Dark));
+            tab(t, 1);
+        }),
+        ("gallery-ember-lists", 720.0, gallery::build, |t| {
+            t.ui.set_theme(Theme::ember().mode(ColorMode::Dark));
+            tab(t, 3);
+        }),
         ("gallery-petrol", 720.0, gallery::build, |t| t.ui.set_theme(Theme::petrol())),
         ("gallery-brick", 720.0, gallery::build, |t| t.ui.set_theme(Theme::brick())),
         ("gallery-pebble", 720.0, gallery::build, |t| {

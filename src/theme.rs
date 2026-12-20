@@ -51,6 +51,10 @@ pub struct Palette {
 }
 
 impl Palette {
+    fn is_dark(&self) -> bool {
+        self.panel.luminance() < self.ink.luminance()
+    }
+
     /// Derives every colour from four base tones and an accent, moving the accent
     /// until it stands out from the background.
     fn derive([panel, raised, field, ink]: [Color; 4], accent: Color, dark: bool) -> Self {
@@ -104,6 +108,7 @@ pub enum Part {
     /// Slider handles.
     Thumb,
     ScrollThumb,
+    /// The title of a tab. The border is the line below it.
     Tab,
 }
 
@@ -146,7 +151,8 @@ pub struct Style {
     pub border_width: Sides,
     pub radius: Corners,
     /// Space between the border and what is inside, for buttons, fields, panels, popups, tooltips
-    /// and rows. It is the same in every state: that of the resting state counts.
+    /// and rows. It is the same in every state: that of the resting state counts. The line and the
+    /// handle of a slider have nothing inside, and get smaller by it instead.
     pub padding: Sides,
     /// Height of the darker strip along the bottom edge.
     pub lip: f32,
@@ -304,6 +310,70 @@ impl Theme {
             .control_height(38.0)
             .gap(10.0)
             .button_style(ButtonStyle::Filled)
+    }
+
+    /// Near-black or a warm off-white, thin outlines and a vivid red accent.
+    pub fn ember() -> Self {
+        Self::preset([0xebe6e3, 0xf7f4f2, 0xfdfcfb, 0x241d1b], [0x121212, 0x1d1d1d, 0x0a0a0a, 0xf2f2f2], 0xff2e2e)
+            .accents(Color::hex(0xd92b2b), Color::hex(0xff2e2e))
+            .corner_radius(4.0)
+            .border(1.0)
+            .part(Part::Button, |t, st, s| {
+                s.border = t.outline();
+                if !st.pressed && !st.hovered {
+                    s.gradient = Some(s.fill);
+                    s.fill = t.palette.raised.mix(Color::WHITE, if t.palette.is_dark() { 0.045 } else { 0.5 });
+                }
+            })
+            .part(Part::Field, |t, st, s| {
+                if !st.focused {
+                    s.border = t.outline();
+                }
+            })
+            .part(Part::Panel, |_, _, s| {
+                s.border_width = Sides::default();
+                s.shadow =
+                    Some(Shadow { color: Color::BLACK.fade(0.16), offset: vec2(0.0, 1.0), blur: 3.0, spread: 0.0 });
+            })
+            .part(Part::Popup, |t, _, s| s.border = t.outline())
+            .part(Part::Item, |t, st, s| {
+                if st.on {
+                    (s.fill, s.text) = (t.palette.accent.fade(0.22), t.palette.ink);
+                }
+            })
+            .part(Part::Row, |t, st, s| {
+                if st.on {
+                    s.fill = t.palette.accent.fade(if st.hovered { 0.28 } else { 0.22 });
+                    (s.border_width, s.radius) = (Sides::default(), Corners::all(2.0));
+                }
+            })
+            .part(Part::Check, |t, st, s| {
+                if !st.on && !st.hovered {
+                    s.border = t.palette.panel.mix(t.palette.ink, 0.4);
+                }
+            })
+            .part(Part::Track, |t, _, s| s.border = t.outline())
+            .part(Part::Groove, |_, _, s| s.padding = Sides::xy(0.0, 1.0))
+            .part(Part::Tab, |t, st, s| {
+                if !st.on {
+                    s.border = t.outline();
+                }
+            })
+            .part(Part::Thumb, |t, st, s| {
+                s.padding = Sides::xy(0.0, 3.0);
+                s.fill = t.palette.accent.mix(t.palette.ink, if st.hovered || st.pressed { 0.2 } else { 0.0 });
+                (s.border_width, s.radius) = (Sides::default(), Corners::all(7.0));
+            })
+            .part(Part::ScrollThumb, |t, st, s| {
+                if !st.hovered && !st.pressed {
+                    s.fill = t.palette.panel.mix(t.palette.ink, 0.3);
+                }
+            })
+    }
+
+    /// A quiet line around controls.
+    fn outline(&self) -> Color {
+        self.palette.panel.mix(self.palette.ink, 0.17)
     }
 
     pub fn mode(mut self, mode: ColorMode) -> Self {
@@ -589,7 +659,7 @@ mod tests {
 
     #[test]
     fn every_preset_is_readable_in_both_modes() {
-        for t in [Theme::ledger(), Theme::petrol(), Theme::brick(), Theme::pebble()] {
+        for t in [Theme::ledger(), Theme::petrol(), Theme::brick(), Theme::pebble(), Theme::ember()] {
             for mode in [ColorMode::Light, ColorMode::Dark] {
                 let t = t.clone().mode(mode);
                 let p = t.palette;
@@ -609,6 +679,28 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn ember_keeps_its_reds_and_readable_rows() {
+        let at = |mode| Theme::ember().mode(mode);
+        let (light, dark) = (at(ColorMode::Light), at(ColorMode::Dark));
+        assert_eq!((light.palette.accent, light.palette.on_accent), (Color::hex(0xd92b2b), Color::WHITE));
+        assert_eq!((dark.palette.accent, dark.palette.on_accent), (Color::hex(0xff2e2e), Color::BLACK));
+        for t in [light, dark] {
+            for (part, behind) in [(Part::Item, t.palette.field), (Part::Row, t.palette.raised)] {
+                let s = t.style(part, "", State { on: true, ..State::default() });
+                let fill = s.fill.over(behind);
+                assert!(s.text.contrast(fill) > 7.0 && t.palette.muted.contrast(fill) > 3.0, "{part:?} {t:?}");
+                assert!(fill.contrast(behind) > 1.15, "it can be told apart: {part:?} {t:?}");
+            }
+            for st in [State::default(), State { hovered: true, ..State::default() }] {
+                let s = t.style(Part::Button, "", st);
+                assert!(s.text.contrast(s.gradient.unwrap_or(s.fill)) > 7.0);
+            }
+            // Boxes to tick have to be visible even when empty.
+            assert!(t.style(Part::Check, "", State::default()).border.contrast(t.palette.panel) > 1.8);
         }
     }
 

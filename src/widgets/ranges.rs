@@ -6,7 +6,7 @@ use crate::{
     cx::Cx,
     draw::Painter,
     edit::Outcome,
-    geom::{Color, Rect, Vec2, vec2},
+    geom::{Color, Rect, Sides, Vec2, vec2},
     signal::Signal,
     theme::{Part, State, Style},
     ui::{TimerId, Ui},
@@ -164,6 +164,11 @@ impl<const V: bool> Slider<V> {
         }
     }
 
+    /// Leaves out the padding, which is for a slider that lies down.
+    fn shrunk(r: Rect, by: Sides) -> Rect {
+        r.inset_by(if V { Sides::new(by.top, by.right, by.bottom, by.left) } else { by })
+    }
+
     fn change(&mut self, cx: &mut Cx, v: f32) {
         if self.range.change(v) {
             cx.emit(Self::VALUE_CHANGED, self.range.get());
@@ -192,7 +197,8 @@ impl<const V: bool> Widget for Slider<V> {
         let (r, st) = (cx.rect(), cx.state());
         let groove = cx.style(Part::Groove, st);
         let thumb = self.thumb(r).snapped(cx.ui.scale());
-        let track = r.centered(if V { vec2(6.0, r.h) } else { vec2(r.w, 6.0) }).snapped(cx.ui.scale());
+        let track = r.centered(if V { vec2(6.0, r.h) } else { vec2(r.w, 6.0) });
+        let track = Self::shrunk(track, groove.padding).snapped(cx.ui.scale());
         let (round, c) = (groove.radius, thumb.center());
         let done =
             if V { Rect::new(track.x, c.y, track.w, track.bottom() - c.y) } else { Rect { w: c.x - track.x, ..track } };
@@ -208,7 +214,7 @@ impl<const V: bool> Widget for Slider<V> {
         let s = cx.style(Part::Thumb, State { pressed: self.grab.is_some(), ..st });
         let mut s = cx.smooth_style("thumb", s);
         s.radius = s.radius.at_most(7.0);
-        p.style(thumb, &s);
+        p.style(Self::shrunk(thumb, s.padding), &s);
     }
 
     fn event(&mut self, cx: &mut Cx, e: &Event) -> bool {

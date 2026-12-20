@@ -9,6 +9,7 @@ mod art;
 mod containers;
 mod display;
 mod inputs;
+mod styles;
 #[path = "../shared/waves.rs"]
 mod waves;
 
@@ -20,7 +21,7 @@ pub struct Page {
 }
 
 #[rustfmt::skip]
-pub const PAGES: [Page; 32] = [
+pub const PAGES: [Page; 34] = [
     Page { name: "Button", build: inputs::button, about: "Earn coins, then hire helpers to earn them for you. The second button is disabled until you can afford it." },
     Page { name: "CheckBox", build: inputs::check_box, about: "Tick things off. The box at the top ticks them all, and follows along when you do it one by one." },
     Page { name: "Switch", build: inputs::switch, about: "Each switch lights a lamp. The main switch disables the whole group at once." },
@@ -53,6 +54,8 @@ pub const PAGES: [Page; 32] = [
     Page { name: "VSplitContainer", build: containers::splits::<true>, about: "Drag the handle between the two halves." },
     Page { name: "ScrollContainer", build: containers::scroll, about: "Holds more than fits. Use the wheel, the bar or the buttons, or press Tab to walk through the rows. The strip below goes sideways: use Shift and the wheel." },
     Page { name: "TabContainer", build: containers::tabs, about: "Order a pizza. The buttons below move between the same tabs." },
+    Page { name: "Themes", build: styles::themes, about: "A theme written as text. Change it and watch the other side." },
+    Page { name: "Shaders", build: styles::shaders, about: "The shader below paints the banner. Change its code while it runs. If it has a mistake, the last one that worked goes on." },
 ];
 
 /// The parts of the window that stay when the page changes.
@@ -80,7 +83,7 @@ pub fn build(ui: &mut Ui) {
                     VBoxContainer {
                         LineEdit { name: "Filter", placeholder: "Find a node" }
                         ItemList { name: "Nodes", items: PAGES.iter().map(|p| p.name), v_expand: true }
-                        OptionButton { name: "Look", items: ["Ledger", "Petrol", "Brick", "Pebble"], selected: 0 }
+                        OptionButton { name: "Look", items: ["Ledger", "Petrol", "Brick", "Pebble", "Ember"], selected: 0 }
                         OptionButton { name: "Mode", items: ["Follow system", "Light", "Dark"], selected: 0 }
                     }
                 }
@@ -134,6 +137,7 @@ pub fn build(ui: &mut Ui) {
                 Some(1) => Theme::petrol(),
                 Some(2) => Theme::brick(),
                 Some(3) => Theme::pebble(),
+                Some(4) => Theme::ember(),
                 _ => Theme::ledger(),
             };
             ui.set_theme(theme.mode(match ui[mode].get_selected() {
