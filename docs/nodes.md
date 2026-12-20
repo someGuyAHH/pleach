@@ -120,7 +120,7 @@ Tab and Shift+Tab move between input nodes and tab rows. Keys listed below work 
 | `Shortcut::new(Key::Right).repeats(true)` | Again and again while it is held |
 
 - The focused widget gets a key first. Among shortcuts for the same key, the newest one wins.
-- While the user types in a text field, only media keys, Escape, F keys and keys pressed with Ctrl or Alt count. While a menu is open, only media keys do.
+- While the user types in a text field, only media keys, Escape, F keys and keys pressed with Ctrl or Alt count. While a menu or a dialog is open, only media keys do.
 - Space runs its shortcut instead of something that was clicked with the mouse, but still presses a button reached with Tab.
 - The media keys are `PlayPause`, `Stop`, `NextTrack`, `PreviousTrack`, `VolumeUp`, `VolumeDown` and `Mute`.
 
@@ -430,6 +430,39 @@ fn build(ui: &mut Ui, parent: NodeId) {
         }
         let menu = ui.attach_popup(search, PopupMenu::new(found.clone()));
         ui.connect(menu, PopupMenu::ITEM_SELECTED, move |ui, i| ui[search].set_text(found[i]));
+    });
+}
+```
+
+### Dialogs
+
+`ui.open_dialog(node)` opens any node in the middle of the window, as large as its content needs. Everything behind it is dimmed and gets no mouse or keys until the dialog closes.
+
+- **Closing:** `ui.close_dialog(dialog)` or Escape. A click beside it does nothing. `ui.close_popups()` leaves dialogs open, and `ui.has_dialog()` tells whether there is one.
+- **Focus:** goes to the first widget inside, unless you call `ui.focus` for another one. Tab stays inside. Afterwards focus goes back to where it was.
+- **Shortcuts:** of those made with `ui.shortcut`, only media keys run.
+- **Several:** a dialog can open another one on top. Menus that are open close first.
+
+```rust
+use pleach::prelude::*;
+
+fn ask(ui: &mut Ui) {
+    let dialog = ui.open_dialog(scene! {
+        PanelContainer {
+            VBoxContainer {
+                Label { text: "Delete this playlist?", variation: "heading" }
+                HBoxContainer {
+                    Button { name: "Keep", text: "Keep" }
+                    Button { name: "Delete", text: "Delete", variation: "primary" }
+                }
+            }
+        }
+    });
+    let (keep, delete): (Handle<Button>, Handle<Button>) = (ui.get(dialog, "Keep"), ui.get(dialog, "Delete"));
+    ui.connect(keep, Button::PRESSED, move |ui, _| ui.close_dialog(dialog));
+    ui.connect(delete, Button::PRESSED, move |ui, _| {
+        ui.close_dialog(dialog);
+        println!("Deleted");
     });
 }
 ```

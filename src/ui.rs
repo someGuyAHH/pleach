@@ -32,6 +32,9 @@ use crate::{
 /// The signal behind [`Ui::on_pointer_over`]. No widget can declare one without a name.
 const POINTER_OVER: &str = "";
 
+/// Drawn over everything behind a dialog.
+const BACKDROP: Color = Color::rgba(0, 0, 0, 115);
+
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 const BLINK: Duration = Duration::from_millis(530);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -69,18 +72,39 @@ struct Node {
 struct Popup {
     root: NodeId,
     owner: NodeId,
-    /// The place to open next to. Without one, the popup is attached: it follows its owner, leaves
-    /// focus alone and does not block the rest of the window.
-    anchor: Option<Rect>,
+    kind: PopupKind,
     restore_focus: Option<NodeId>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PopupKind {
+    /// Opens next to a place in the window, and hides everything behind it from the pointer.
+    Menu(Rect),
+    /// Follows its owner, leaves focus alone and does not block the rest of the window.
+    Attached,
+    /// Sits in the middle and blocks everything behind it until it is closed.
+    Dialog {
+        /// Whether the first widget inside still has to get focus.
+        enter: bool,
+    },
+}
+
+impl Popup {
+    fn is_attached(&self) -> bool {
+        self.kind == PopupKind::Attached
+    }
+
+    fn is_dialog(&self) -> bool {
+        matches!(self.kind, PopupKind::Dialog { .. })
+    }
 }
 
 /// Returns whether the window may close.
 type CloseFn = Box<dyn FnMut(&mut Ui) -> bool>;
 
-/// Returns whether the timer goes on.
 type MinimizedFn = Box<dyn FnMut(&mut Ui, bool)>;
 type ShortcutFn = Box<dyn FnMut(&mut Ui)>;
+/// Returns whether the timer goes on.
 type TimerFn = Box<dyn FnMut(&mut Ui) -> bool>;
 
 struct Timer {
@@ -690,7 +714,7 @@ impl Ui {
     /// among shortcuts for the same key the newest one wins.
     ///
     /// While the user types in a text field, only media keys, Escape, F keys and keys pressed with
-    /// Ctrl or Alt count. While a menu is open, only media keys do. Space runs its shortcut instead
+    /// Ctrl or Alt count. While a menu or a dialog is open, only media keys do. Space runs its shortcut instead
     /// of a button that was clicked with the mouse, but still presses one reached with Tab.
     ///
     /// ```
@@ -931,17 +955,22 @@ impl Ui {
         {
             self.focused = None;
         }
-        if self.popups.iter().any(|p| p.anchor.is_none() && !self.is_shown(p.owner)) {
+        if self.popups.iter().any(|p| p.is_attached() && !self.is_shown(p.owner)) {
             self.close_attached(|ui, p| !ui.is_shown(p.owner));
         }
+        self.enter_dialog();
         self.update_hover();
     }
 
     fn place_popup(&mut self, i: usize) {
         let (id, owner) = (self.popups[i].root, self.popups[i].owner);
-        let anchor = self.popups[i].anchor.unwrap_or_else(|| self.rect(owner));
-        let anchor = self.placement(owner).rect(anchor);
         let (min, win) = (self.measure(id), self.size);
+        let anchor = match self.popups[i].kind {
+            PopupKind::Menu(rect) => rect,
+            PopupKind::Attached => self.rect(owner),
+            PopupKind::Dialog { .. } => return self.place(id, Rect::at(Vec2::ZERO, win).centered(min.min(win))),
+        };
+        let anchor = self.placement(owner).rect(anchor);
         let size = vec2(min.x.max(anchor.w).min(win.x), min.y.min(win.y - 8.0));
         let (below, above) = (anchor.bottom() + 3.0, anchor.y - 3.0 - size.y);
         let y = if below + size.y <= win.y || above < 0.0 { below.min(win.y - size.y - 4.0).max(0.0) } else { above };
@@ -1058,11 +1087,11 @@ impl Ui {
         if !self.is_enabled(target) {
             return;
         }
-        let menus = self.menus();
+        let blocking = self.blocking();
         if let Some(id) = self.bubble(target, &Event::Press { pos, button, clicks, mods: self.mods }) {
             self.captured = Some((id, button));
             // A press that opened a popup has already moved focus there.
-            if self.focusable(id) && self.menus() == menus && !self.in_attached(id) {
+            if self.focusable(id) && self.blocking() == blocking && !self.in_attached(id) {
                 self.focus_with(id, false);
             }
         }
@@ -1073,7 +1102,7 @@ impl Ui {
         self.blink_start = self.now;
         self.request_redraw();
         let (key, mods) = (k.key, k.mods);
-        if let Some(p) = self.popups.last().filter(|p| p.anchor.is_none())
+        if let Some(p) = self.popups.last().filter(|p| p.is_attached())
             && LIST_KEYS.contains(&key)
             && !mods.ctrl
             && !mods.alt
@@ -1120,7 +1149,7 @@ impl Ui {
     fn shortcut_for(&mut self, k: &KeyPress) -> Option<(ShortcutId, Shortcut)> {
         let found = *self.shortcuts.iter().rev().find(|(_, s)| s.matches(k))?;
         let typing = !(k.mods.ctrl || k.mods.alt || matches!(k.key, Key::F(_) | Key::Escape));
-        let allowed = k.key.is_media() || (self.menus() == 0 && !(typing && self.is_typing()));
+        let allowed = k.key.is_media() || (self.blocking() == 0 && !(typing && self.is_typing()));
         allowed.then_some(found)
     }
 
@@ -1164,7 +1193,7 @@ impl Ui {
     fn hit(&self, p: Vec2) -> Option<NodeId> {
         for popup in self.popups.iter().rev() {
             let hit = self.hit_in(popup.root, p, &|_| false);
-            if popup.anchor.is_some() || hit.is_some() {
+            if !popup.is_attached() || hit.is_some() {
                 return hit;
             }
             if self.covers(popup.root, p) {
@@ -1201,8 +1230,15 @@ impl Ui {
     /// What the pointer is over or holds, and everything around that.
     fn under_pointer(&self, solid: &dyn Fn(NodeId) -> bool) -> Vec<NodeId> {
         let Some(p) = self.pointer.filter(|_| !self.pointer_hidden) else { return Vec::new() };
-        let popups = self.popups.iter().rev().map(|popup| popup.root);
-        let hit = || popups.chain([self.root]).find_map(|root| self.hit_in(root, p, solid));
+        let hit = || {
+            for popup in self.popups.iter().rev() {
+                let hit = self.hit_in(popup.root, p, solid);
+                if popup.is_dialog() || hit.is_some() {
+                    return hit;
+                }
+            }
+            self.hit_in(self.root, p, solid)
+        };
         let front = self.captured.map(|c| c.0).or_else(hit);
         front.map_or(Vec::new(), |n| self.origins(n).collect())
     }
@@ -1280,12 +1316,19 @@ impl Ui {
         self.focused
     }
 
-    /// Moves keyboard focus to a node.
+    /// Moves keyboard focus to a node. While a dialog is open, a node behind it has to wait until
+    /// the dialog closes.
     pub fn focus(&mut self, node: impl Into<NodeId>) {
         self.focus_with(node.into(), self.focus_by_keyboard);
     }
 
     fn focus_with(&mut self, id: NodeId, by_keyboard: bool) {
+        if let Some(i) = self.popups.iter().rposition(Popup::is_dialog)
+            && self.layer(id) < i + 1
+        {
+            self.popups[i].restore_focus = Some(id);
+            return;
+        }
         self.focus_by_keyboard = by_keyboard;
         self.blink_start = self.now;
         self.request_redraw();
@@ -1311,7 +1354,7 @@ impl Ui {
     pub fn focus_next(&mut self, backwards: bool) {
         self.layout();
         let mut stops = Vec::new();
-        let menu = self.popups.iter().rev().find(|p| p.anchor.is_some());
+        let menu = self.popups.iter().rev().find(|p| !p.is_attached());
         self.collect_stops(menu.map_or(self.root, |p| p.root), &mut stops);
         if stops.is_empty() {
             return;
@@ -1362,7 +1405,7 @@ impl Ui {
         let owner = owner.into();
         let goes_back = self.focusable(owner) && !self.in_attached(owner);
         let restore_focus = if goes_back { Some(owner) } else { self.focused };
-        let root = self.push_popup(owner, Some(anchor), restore_focus, node.into_scene());
+        let root = self.push_popup(owner, PopupKind::Menu(anchor), restore_focus, node.into_scene());
         self.focus_with(root, self.focus_by_keyboard);
         N::handle(root)
     }
@@ -1376,32 +1419,99 @@ impl Ui {
     pub fn attach_popup<N: IntoNode>(&mut self, owner: impl Into<NodeId>, node: N) -> N::Handle {
         let owner = owner.into();
         self.close_attached(|_, p| p.owner == owner);
-        N::handle(self.push_popup(owner, None, None, node.into_scene()))
+        N::handle(self.push_popup(owner, PopupKind::Attached, None, node.into_scene()))
     }
 
-    fn push_popup(&mut self, owner: NodeId, anchor: Option<Rect>, back: Option<NodeId>, scene: Scene) -> NodeId {
+    /// Opens `node` in the middle of the window, such as a question that needs an answer. It is as
+    /// large as its content needs.
+    ///
+    /// Everything behind it is dimmed and gets no mouse or keys until the dialog closes, and of the
+    /// [shortcuts](Ui::shortcut) only media keys run. Menus that are open close first. The first
+    /// widget inside gets focus, unless you focus another one, and Tab stays inside.
+    ///
+    /// Close it with [`Ui::close_dialog`]. Escape closes it too, but a click beside it does not.
+    /// Focus then goes back to where it was.
+    ///
+    /// ```
+    /// # use pleach::prelude::*;
+    /// # fn build(ui: &mut Ui) {
+    /// let dialog = ui.open_dialog(scene! {
+    ///     PanelContainer {
+    ///         VBoxContainer {
+    ///             Label { text: "Delete this playlist?" }
+    ///             Button { name: "Delete", text: "Delete" }
+    ///         }
+    ///     }
+    /// });
+    /// let delete: Handle<Button> = ui.get(dialog, "Delete");
+    /// ui.connect(delete, Button::PRESSED, move |ui, _| ui.close_dialog(dialog));
+    /// # }
+    /// ```
+    pub fn open_dialog<N: IntoNode>(&mut self, node: N) -> N::Handle {
+        self.close_popups();
+        self.hide_tooltip();
+        let back = self.focused;
+        let root = self.push_popup(self.root, PopupKind::Dialog { enter: true }, back, node.into_scene());
+        self.focus_with(root, self.focus_by_keyboard);
+        N::handle(root)
+    }
+
+    pub fn close_dialog(&mut self, dialog: impl Into<NodeId>) {
+        self.close_popup(dialog);
+    }
+
+    pub fn has_dialog(&self) -> bool {
+        self.popups.iter().any(Popup::is_dialog)
+    }
+
+    /// Gives focus to the first widget of a dialog that has just opened.
+    fn enter_dialog(&mut self) {
+        let Some(p) = self.popups.iter_mut().rev().find(|p| p.is_dialog()) else { return };
+        if std::mem::replace(&mut p.kind, PopupKind::Dialog { enter: false }) != (PopupKind::Dialog { enter: true }) {
+            return;
+        }
+        let root = p.root;
+        let mut stops = Vec::new();
+        self.collect_stops(root, &mut stops);
+        if let Some(first) = stops.first()
+            && self.focused == Some(root)
+        {
+            self.focus_with(*first, self.focus_by_keyboard);
+        }
+    }
+
+    /// Zero for the window itself, and one more for every popup on top of it.
+    fn layer(&self, id: NodeId) -> usize {
+        let top = self.ancestors(id).last();
+        self.popups.iter().position(|p| Some(p.root) == top).map_or(0, |i| i + 1)
+    }
+
+    fn push_popup(&mut self, owner: NodeId, kind: PopupKind, back: Option<NodeId>, scene: Scene) -> NodeId {
         let theme = self.theme_of(owner);
         let root = self.grow(scene, None);
         self.node_mut(root).theme = Some(theme);
-        self.popups.push(Popup { root, owner, anchor, restore_focus: back });
+        let popup = Popup { root, owner, kind, restore_focus: back };
+        // What belongs to something behind a dialog opens behind it as well.
+        let layer = self.layer(owner);
+        let cover = self.popups.iter().skip(layer).position(Popup::is_dialog).filter(|_| !popup.is_dialog());
+        self.popups.insert(cover.map_or(self.popups.len(), |i| layer + i), popup);
         self.request_layout();
         root
     }
 
-    /// How many open popups are not attached to anything.
-    fn menus(&self) -> usize {
-        self.popups.iter().filter(|p| p.anchor.is_some()).count()
+    /// How many menus and dialogs are open. They keep keys away from the rest of the window.
+    fn blocking(&self) -> usize {
+        self.popups.iter().filter(|p| !p.is_attached()).count()
     }
 
     /// Whether a node is part of an attached popup.
     fn in_attached(&self, id: NodeId) -> bool {
         let top = self.ancestors(id).last();
-        self.popups.iter().any(|p| p.anchor.is_none() && Some(p.root) == top)
+        self.popups.iter().any(|p| p.is_attached() && Some(p.root) == top)
     }
 
     fn close_attached(&mut self, which: impl Fn(&Ui, &Popup) -> bool) {
-        let gone: Vec<_> =
-            self.popups.iter().filter(|p| p.anchor.is_none() && which(self, p)).map(|p| p.root).collect();
+        let gone: Vec<_> = self.popups.iter().filter(|p| p.is_attached() && which(self, p)).map(|p| p.root).collect();
         gone.into_iter().for_each(|p| self.close_popup(p));
     }
 
@@ -1417,8 +1527,8 @@ impl Ui {
     /// Closes the popups that a press at `pos` is outside of. Returns whether the press still counts.
     fn close_popups_around(&mut self, pos: Vec2) -> bool {
         while let Some(p) = self.popups.last() {
-            let (root, owner, attached) = (p.root, p.owner, p.anchor.is_none());
-            if self.covers(root, pos) {
+            let (root, owner, attached) = (p.root, p.owner, p.is_attached());
+            if self.covers(root, pos) || p.is_dialog() {
                 break;
             }
             if attached {
@@ -1430,7 +1540,7 @@ impl Ui {
                 self.layout();
             } else {
                 // Menus opened from each other close together.
-                while let Some(p) = self.popups.last().filter(|p| p.anchor.is_some()) {
+                while let Some(p) = self.popups.last().filter(|p| matches!(p.kind, PopupKind::Menu(_))) {
                     self.close_popup(p.root);
                 }
                 return false;
@@ -1449,20 +1559,29 @@ impl Ui {
         if let Some(i) = self.popups.iter().position(|p| p.root == id) {
             let p = self.popups.remove(i);
             self.remove(id);
+            // If a dialog covers it, that one gives focus back instead.
+            if let Some(above) = self.popups.iter_mut().skip(i).find(|p| p.is_dialog()) {
+                if above.restore_focus.is_none_or(|f| !self.nodes.contains_key(f)) {
+                    above.restore_focus = p.restore_focus;
+                }
+                return;
+            }
             if let Some(f) = p.restore_focus.filter(|f| self.contains(*f)) {
                 self.focus_with(f, self.focus_by_keyboard);
             }
         }
     }
 
+    /// Closes every popup. Dialogs stay.
     pub fn close_popups(&mut self) {
-        while let Some(p) = self.popups.last() {
+        while let Some(p) = self.popups.iter().rev().find(|p| !p.is_dialog()) {
             self.close_popup(p.root);
         }
     }
 
+    /// Whether a popup is open. Dialogs do not count.
     pub fn has_popup(&self) -> bool {
-        !self.popups.is_empty()
+        self.popups.iter().any(|p| !p.is_dialog())
     }
 
     fn hide_tooltip(&mut self) {
@@ -1724,6 +1843,9 @@ impl Ui {
         let mut p = Painter::new(Rect::at(Vec2::ZERO, self.size));
         self.paint_node(self.root, &mut p);
         for i in 0..self.popups.len() {
+            if self.popups[i].is_dialog() {
+                p.fill(Rect::at(Vec2::ZERO, self.size), BACKDROP);
+            }
             self.paint_node(self.popups[i].root, &mut p);
         }
         if self.tooltip_shown {

@@ -256,8 +256,14 @@ fn rows_can_be_added_moved_and_removed() {
     assert_eq!(titles(&t), ["Last light", "Morning ferry", "Salt and rope"]);
     choose(&mut t, last, "More", 1);
     assert_eq!(titles(&t)[..2], ["Last light", "Last light"]);
-    choose(&mut t, last, "More", 2);
-    assert_eq!(titles(&t).len(), 3);
+    for (answer, left) in [("Keep", 4), ("Remove", 3)] {
+        choose(&mut t, last, "More", 2);
+        t.ui.layout();
+        let dialog = std::iter::successors(t.ui.focused(), |n| t.ui.parent(*n)).last().unwrap();
+        click(&mut t, dialog, answer);
+        assert!(!t.ui.has_dialog());
+        assert_eq!(titles(&t).len(), left);
+    }
     click(&mut t, p, "Reset");
     assert_eq!(titles(&t), ["Morning ferry", "Salt and rope", "Last light"]);
 }

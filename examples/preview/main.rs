@@ -31,7 +31,7 @@ pub const PAGES: [Page; 29] = [
     Page { name: "HSlider", build: inputs::h_slider, about: "Two sliders that move each other. Setting a value from code sends no signal, so they never loop." },
     Page { name: "VSlider", build: inputs::v_slider, about: "An equaliser. Pick a preset, or move the bands together." },
     Page { name: "ItemList", build: inputs::item_list, about: "A to-do list. Double-click a row or press Enter to mark it as done." },
-    Page { name: "PopupMenu", build: inputs::popup_menu, about: "Every row opens its own menu, and the choice acts on that row." },
+    Page { name: "PopupMenu", build: inputs::popup_menu, about: "Every row opens its own menu, and the choice acts on that row. Removing one asks first, in a dialog." },
     Page { name: "Label", build: display::label, about: "Type the text and change how it is shown." },
     Page { name: "ProgressBar", build: display::progress_bar, about: "A pretend download, driven by a timer. Change its speed while it runs." },
     Page { name: "TextureRect", build: display::texture_rect, about: "Resize the frame to see how each fit treats the picture." },

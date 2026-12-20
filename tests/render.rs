@@ -53,6 +53,7 @@ fn rendering() {
     looks_move_fade_and_scale(&mut gpu);
     looks_nest_and_clip(&mut gpu);
     a_scaled_letter_keeps_its_shape(&mut gpu);
+    a_dialog_dims_only_what_is_behind(&mut gpu);
     examples(&mut gpu);
 }
 
@@ -236,6 +237,19 @@ fn a_scaled_letter_keeps_its_shape(gpu: &mut Headless) {
     assert!((two.2 / one.2 - 4.0).abs() < 1.0, "{one:?} {two:?}");
 }
 
+fn a_dialog_dims_only_what_is_behind(gpu: &mut Headless) {
+    let mut t = Harness::new(60.0, 40.0);
+    let root = t.ui.root();
+    t.ui.add(root, ColorRect::new(Color::WHITE));
+    let dialog = t.ui.open_dialog(ColorRect::new(RED).min_size((20.0, 10.0)));
+    let img = gpu.capture(&mut t.ui).unwrap();
+    assert_eq!(pixel(&img, 30, 20), RED);
+    let behind = pixel(&img, 5, 5);
+    assert!((100..180).contains(&behind.r) && behind.r == behind.b, "{behind:?}");
+    t.ui.close_dialog(dialog);
+    assert_eq!(pixel(&gpu.capture(&mut t.ui).unwrap(), 5, 5), Color::WHITE);
+}
+
 fn examples(gpu: &mut Headless) {
     /// Name, width, the example, and what to do with it first.
     type Shot = (&'static str, f32, fn(&mut Ui), fn(&mut Harness));
@@ -307,6 +321,13 @@ fn examples(gpu: &mut Headless) {
             preview::open(&mut t.ui, page.name);
             gpu.capture(&mut t.ui).unwrap().save(f.join(format!("page-{}.png", page.name))).unwrap();
         }
+        let page = preview::open(&mut t.ui, "PopupMenu");
+        let more: Handle<Button> = t.ui.get(page, "More");
+        t.click(more);
+        t.key(Key::Up);
+        t.key(Key::Enter);
+        gpu.capture(&mut t.ui).unwrap().save(f.join("used-dialog.png")).unwrap();
+        t.key(Key::Escape);
         let page = preview::open(&mut t.ui, "Label");
         let align: Handle<OptionButton> = t.ui.get(page, "Align");
         t.click(align);

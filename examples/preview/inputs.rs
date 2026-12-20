@@ -575,7 +575,29 @@ fn add_song(ui: &mut Ui, songs: NodeId, title: &str, at: usize) {
                 let at = ui.children(songs).iter().position(|c| *c == row).map_or(0, |i| i + 1);
                 add_song(ui, songs, &title, at);
             }
-            _ => ui.remove(row),
+            _ => ask_to_remove(ui, row, &title),
         });
+    });
+}
+
+fn ask_to_remove(ui: &mut Ui, row: NodeId, title: &str) {
+    let dialog = ui.open_dialog(scene! {
+        PanelContainer {
+            VBoxContainer {
+                Label { text: format!("Remove “{title}”?"), variation: "heading" }
+                Label { text: "You can bring it back with the button below the list." }
+                HBoxContainer {
+                    h: Align::End,
+                    Button { name: "Keep", text: "Keep it" }
+                    Button { name: "Remove", text: "Remove", variation: "primary" }
+                }
+            }
+        }
+    });
+    let (keep, remove): (Handle<Button>, Handle<Button>) = (ui.get(dialog, "Keep"), ui.get(dialog, "Remove"));
+    on(ui, keep, Button::PRESSED, move |ui, _| ui.close_dialog(dialog));
+    on(ui, remove, Button::PRESSED, move |ui, _| {
+        ui.close_dialog(dialog);
+        ui.remove(row);
     });
 }

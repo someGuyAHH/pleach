@@ -196,6 +196,8 @@ fn build(ui: &mut Ui) {
 
 It also runs for `ui.quit()`, but what it returns then makes no difference.
 
+`ui.open_dialog(node)` shows a node in the middle of the window, dims everything behind it and keeps the mouse, the keys and focus inside until `ui.close_dialog` or Escape. See [Dialogs](docs/nodes.md#dialogs).
+
 ## Zoom
 
 Every app can be zoomed from 50% to 300% with Ctrl+Plus and Ctrl+Minus, and Ctrl+0 goes back to normal. Nothing needs to be set up. The whole interface is laid out again at the new size, so text stays sharp. The window grows when the content needs more room, and zooming in stops when it would no longer fit on the screen.
@@ -317,7 +319,7 @@ assert!(t.ui[check].get_on());
 - `ui.is_minimized` does not work on Wayland, which does not tell. On X11 it can be a quarter of a second late.
 - On X11, `ui.is_fullscreen` does not notice when the desktop itself changes it, for example through a window menu.
 - A `GlView` is always opaque, and cannot get at the native display, which some kinds of hardware video decoding need.
-- One window per application. Menus and tooltips are drawn inside it, so they cannot reach past its edge.
+- One window per application. Menus, dialogs and tooltips are drawn inside it, so they cannot reach past its edge.
 - No screen reader support or right-to-left editing.
 - Parts of a node that overlap show through each other while it fades. Text in a scaled node is a little soft.
 
