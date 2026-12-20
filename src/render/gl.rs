@@ -3,7 +3,12 @@
 //! Every shape is one instance of the same quad, and one fragment shader draws all kinds. A frame
 //! is usually a single draw call; only switching between application images starts another.
 
-use std::{collections::HashMap, ops::Range, rc::Weak};
+use std::{
+    collections::HashMap,
+    ffi::{CStr, c_void},
+    ops::Range,
+    rc::Weak,
+};
 
 use bytemuck::{Pod, Zeroable};
 use cosmic_text::{CacheKey, SwashCache, SwashContent};
@@ -12,8 +17,12 @@ use glow::HasContext;
 use crate::{
     draw::{DrawList, Shape, Texture, TextureData},
     geom::{Color, Rect, Vec2},
-    render::atlas::Shelves,
+    render::{
+        atlas::Shelves,
+        views::{GlLoader, Views},
+    },
     text::TextSystem,
+    widget::NodeId,
 };
 
 const VERTEX: &str = r#"#version 330 core
@@ -33,7 +42,7 @@ void main() {
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
     int kind = int(a_params.z);
     // Room for soft edges. Glyphs and images cover their rectangle exactly.
-    float pad = kind == 2 || kind == 3 || kind == 5 ? 0.0 : 1.0 + a_params.y * 1.5;
+    float pad = kind == 2 || kind == 3 || kind == 5 || kind == 6 ? 0.0 : 1.0 + a_params.y * 1.5;
     v_pos = a_rect.xy - pad + corner * (a_rect.zw + 2.0 * pad);
     v_uv = mix(a_aux.xy, a_aux.zw, corner);
     v_rect = a_rect; v_aux = a_aux; v_radii = a_radii; v_params = a_params;
@@ -82,8 +91,10 @@ void main() {
         vec2 a = v_pos - v_aux.xy, b = v_aux.zw - v_aux.xy;
         float h = clamp(dot(a, b) / max(dot(b, b), 1e-6), 0.0, 1.0);
         color = premul(v_fill) * clamp(0.5 + v_params.x * 0.5 - length(a - b * h), 0.0, 1.0);
-    } else {
+    } else if (kind == 5) {
         color = premul(texture(u_image, v_uv)) * v_fill.a;
+    } else {
+        color = vec4(texture(u_image, v_uv).rgb, 1.0) * v_fill.a;
     }
 }
 "#;
@@ -96,6 +107,8 @@ enum Kind {
     ColorGlyph = 3,
     Line = 4,
     Image = 5,
+    /// Like an image, but opaque whatever its alpha says.
+    View = 6,
 }
 
 /// One quad, in physical pixels.
@@ -146,6 +159,7 @@ pub struct GlRenderer {
     overflow: bool,
 
     images: HashMap<u64, Image>,
+    views: Views,
     quads: Vec<Quad>,
 }
 
@@ -153,15 +167,34 @@ fn bytes(c: Color) -> [u8; 4] {
     [c.r, c.g, c.b, c.a]
 }
 
-fn edges(r: Rect, s: f32) -> [f32; 4] {
+/// Left, top, right and bottom in whole physical pixels.
+pub(super) fn edges(r: Rect, s: f32) -> [f32; 4] {
     [r.x * s, r.y * s, r.right() * s, r.bottom() * s].map(f32::round)
 }
 
 impl GlRenderer {
+    /// Cannot show any [`GlView`](crate::GlView). Use [`GlRenderer::from_loader`] for that.
+    ///
     /// # Safety
     ///
     /// The context must be current on this thread now and whenever the renderer is used or dropped.
     pub unsafe fn new(gl: glow::Context) -> crate::Result<Self> {
+        unsafe { Self::with(gl, None) }
+    }
+
+    /// Gets its OpenGL functions, and those of every [`GlView`](crate::GlView), from `find`.
+    ///
+    /// # Safety
+    ///
+    /// The same as for [`GlRenderer::new`], and `find` must return functions of that context.
+    pub unsafe fn from_loader(find: impl Fn(&CStr) -> *const c_void + 'static) -> crate::Result<Self> {
+        unsafe {
+            let gl = glow::Context::from_loader_function_cstr(&find);
+            Self::with(gl, Some(GlLoader::new(find)))
+        }
+    }
+
+    unsafe fn with(gl: glow::Context, loader: Option<GlLoader>) -> crate::Result<Self> {
         unsafe {
             let program = gl.create_program()?;
             for (kind, source) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)] {
@@ -205,6 +238,7 @@ impl GlRenderer {
                 fonts: 0,
                 overflow: false,
                 images: HashMap::new(),
+                views: Views::new(loader),
                 quads: Vec::new(),
                 gl,
             })
@@ -232,7 +266,10 @@ impl GlRenderer {
         if self.overflow {
             self.clear_glyphs(self.atlas_size);
         }
-        unsafe { self.draw(&batches, size) };
+        unsafe {
+            self.views.update(&self.gl, list, scale);
+            self.draw(&batches, size);
+        }
         let gl = &self.gl;
         self.images.retain(|_, i| {
             let used = i.owner.strong_count() > 0;
@@ -241,6 +278,22 @@ impl GlRenderer {
             }
             used
         });
+        self.clean_up_views();
+    }
+
+    /// Gives removed views the chance to clean up, also when there is no frame to draw.
+    pub(crate) fn clean_up_views(&mut self) {
+        unsafe { self.views.clean_up(&self.gl, false) };
+    }
+
+    /// To be called once the last frame is on the screen.
+    pub(crate) fn presented(&mut self) {
+        unsafe { self.views.presented(&self.gl) };
+    }
+
+    /// The views that could not be set up, and why.
+    pub(crate) fn take_failures(&mut self) -> Vec<(NodeId, String)> {
+        self.views.take_failures()
     }
 
     unsafe fn draw(&self, batches: &[(Option<u64>, Range<usize>)], size: (u32, u32)) {
@@ -264,7 +317,8 @@ impl GlRenderer {
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&self.quads), glow::STREAM_DRAW);
             gl.active_texture(glow::TEXTURE1);
             for (image, range) in batches {
-                let texture = image.and_then(|id| self.images.get(&id)).map(|i| i.texture);
+                let find = |id| self.images.get(&id).map(|i| i.texture).or_else(|| self.views.texture(id));
+                let texture = image.and_then(find);
                 gl.bind_texture(glow::TEXTURE_2D, texture);
                 // OpenGL 3.3 cannot start at an instance, so the attributes move instead.
                 let stride = size_of::<Quad>();
@@ -328,16 +382,17 @@ impl GlRenderer {
                     self.quads.push(q);
                 }
                 Shape::Image { rect, texture, uv, alpha } => {
-                    let id = texture.0.id;
                     self.upload(texture);
-                    let last = batches.last_mut().expect("starts with one");
-                    if last.0.is_some_and(|i| i != id) {
-                        last.1.end = self.quads.len();
-                        batches.push((None, self.quads.len()..0));
-                    }
-                    batches.last_mut().expect("just pushed").0 = Some(id);
+                    self.use_texture(&mut batches, texture.0.id);
                     let mut q = quad(Kind::Image, *rect, Color::WHITE.fade(*alpha));
                     q.aux = [uv.x, uv.y, uv.right(), uv.bottom()];
+                    self.quads.push(q);
+                }
+                Shape::View { rect, surface, alpha } => {
+                    self.use_texture(&mut batches, surface.0.id);
+                    let mut q = quad(Kind::View, *rect, Color::WHITE.fade(*alpha));
+                    // OpenGL puts the first row at the bottom.
+                    q.aux = [0.0, 1.0, 1.0, 0.0];
                     self.quads.push(q);
                 }
                 Shape::Text { layout, pos, color } => {
@@ -367,6 +422,16 @@ impl GlRenderer {
         }
         batches.last_mut().expect("starts with one").1.end = self.quads.len();
         batches
+    }
+
+    /// Starts another batch if the current one already uses a different texture.
+    fn use_texture(&self, batches: &mut Vec<(Option<u64>, Range<usize>)>, id: u64) {
+        let last = batches.last_mut().expect("starts with one");
+        if last.0.is_some_and(|i| i != id) {
+            last.1.end = self.quads.len();
+            batches.push((None, self.quads.len()..0));
+        }
+        batches.last_mut().expect("just pushed").0 = Some(id);
     }
 
     fn glyph(&mut self, text: &mut TextSystem, key: CacheKey) -> Option<Glyph> {
@@ -444,6 +509,7 @@ impl GlRenderer {
 impl Drop for GlRenderer {
     fn drop(&mut self) {
         unsafe {
+            self.views.clean_up(&self.gl, true);
             self.gl.delete_program(self.program);
             self.gl.delete_vertex_array(self.vao);
             self.gl.delete_buffer(self.vbo);
@@ -453,7 +519,7 @@ impl Drop for GlRenderer {
     }
 }
 
-unsafe fn new_texture(
+pub(super) unsafe fn new_texture(
     gl: &glow::Context,
     w: u32,
     h: u32,

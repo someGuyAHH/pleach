@@ -39,8 +39,8 @@ impl Headless {
                 .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
                 .build(None);
             let context = display.create_context(&config, &attributes)?.make_current_surfaceless()?;
-            let gl = glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s).cast());
-            Ok(Headless { renderer: GlRenderer::new(gl)?, _context: context })
+            let renderer = GlRenderer::from_loader(move |s| display.get_proc_address(s).cast())?;
+            Ok(Headless { renderer, _context: context })
         }
     }
 
@@ -80,6 +80,8 @@ impl Headless {
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.delete_framebuffer(frame);
             gl.delete_renderbuffer(target);
+            self.renderer.presented();
+            ui.views_failed(self.renderer.take_failures());
             let mut img = image::RgbaImage::from_raw(w, h, data).ok_or("wrong image size")?;
             image::imageops::flip_vertical_in_place(&mut img);
             Ok(img)

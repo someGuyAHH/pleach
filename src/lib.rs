@@ -47,6 +47,7 @@ pub use draw::*;
 pub use geom::*;
 pub use layout::{Align, Anchor, Track, stretch};
 pub use remote::Remote;
+pub use render::{GlContent, GlLoader, GlTarget};
 pub use scene::*;
 pub use signal::{Connection, Signal};
 pub use text::*;

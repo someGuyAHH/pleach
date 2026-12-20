@@ -8,6 +8,7 @@ use std::{
 
 use crate::{
     geom::{Color, Rect, Vec2, vec2},
+    render::GlSurface,
     text::TextLayout,
     theme::Style,
 };
@@ -24,13 +25,17 @@ pub(crate) struct TextureData {
     pub pixelated: bool,
 }
 
+/// A number for something the renderer keeps a texture for.
+pub(crate) fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Texture {
     /// Builds a texture from RGBA rows, top to bottom. Panics if `rgba` is not `width * height * 4` bytes.
     pub fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Self {
         assert_eq!(rgba.len(), width as usize * height as usize * 4, "texture data does not match its size");
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Texture(Rc::new(TextureData { id, width, height, rgba, pixelated: false }))
+        Texture(Rc::new(TextureData { id: next_id(), width, height, rgba, pixelated: false }))
     }
 
     /// Decodes a PNG file held in memory.
@@ -95,6 +100,12 @@ pub enum Shape {
         rect: Rect,
         texture: Texture,
         uv: Rect,
+        alpha: f32,
+    },
+    /// What a [`GlView`](crate::GlView) shows.
+    View {
+        rect: Rect,
+        surface: GlSurface,
         alpha: f32,
     },
 }
@@ -200,5 +211,12 @@ impl Painter {
 
     pub fn image(&mut self, rect: Rect, texture: &Texture, uv: Rect) {
         self.push(Shape::Image { rect, texture: texture.clone(), uv, alpha: self.alpha });
+    }
+
+    pub(crate) fn view(&mut self, rect: Rect, surface: &GlSurface) {
+        let visible = rect.intersect(self.clip());
+        if visible.w > 0.0 && visible.h > 0.0 {
+            self.push(Shape::View { rect, surface: surface.clone(), alpha: self.alpha });
+        }
     }
 }

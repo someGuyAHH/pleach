@@ -422,3 +422,16 @@ fn every_node_is_in_the_reference() {
         assert!(reference.contains(&format!("\n### {}\n", p.name)), "docs/nodes.md has no section on {}", p.name);
     }
 }
+
+#[test]
+fn gl_view_asks_for_frames_until_the_speed_is_zero() {
+    let (mut t, p) = page("GlView");
+    let speed: Handle<HSlider> = t.ui.get(p, "Speed");
+    t.ui.paint();
+    t.advance(Duration::from_millis(20));
+    assert!(t.ui.needs_redraw());
+    t.ui[speed].set_value(0.0);
+    t.ui.paint();
+    t.advance(Duration::from_millis(100));
+    assert!(!t.ui.needs_redraw());
+}

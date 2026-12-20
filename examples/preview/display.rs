@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use pleach::prelude::*;
 
-use super::{art, on};
+use super::{art, on, waves};
 
 pub fn label(ui: &mut Ui, page: NodeId) {
     let s = ui.add(
@@ -144,6 +144,36 @@ pub fn texture_rect(ui: &mut Ui, page: NodeId) {
     let (width, height) = (ui.get(s, "Width"), ui.get(s, "Height"));
     on(ui, width, HSlider::VALUE_CHANGED, move |ui, v| ui.props_mut(frame).min_size.x = v);
     on(ui, height, HSlider::VALUE_CHANGED, move |ui, v| ui.props_mut(frame).min_size.y = v);
+}
+
+pub fn gl_view(ui: &mut Ui, page: NodeId) {
+    let clock = waves::Clock::default();
+    let view = ui.add(page, GlView::new(waves::Waves::new(clock.clone())).min_size((0.0, 260.0)));
+    let s = ui.add(
+        page,
+        scene! {
+            GridContainer {
+                columns: 2,
+                Label { text: "Speed" }
+                HSlider { name: "Speed", max: 4.0, step: 0.1, value: 1.0, h_expand: true }
+                Label { text: "Height" }
+                HSlider { name: "Height", min: 40.0, max: 400.0, value: 260.0 }
+            }
+        },
+    );
+    let (speed, height): (Handle<HSlider>, Handle<HSlider>) = (ui.get(s, "Speed"), ui.get(s, "Height"));
+    on(ui, view, GlView::FAILED, |_, _| {});
+    on(ui, speed, HSlider::VALUE_CHANGED, |_, _| {});
+    on(ui, height, HSlider::VALUE_CHANGED, move |ui, v| ui.props_mut(view).min_size.y = v);
+    const FRAME: Duration = Duration::from_millis(16);
+    ui.every(FRAME, move |ui| {
+        let step = FRAME.as_secs_f32() * ui[speed].get_value();
+        if step > 0.0 && ui.is_shown(view) {
+            clock.advance(step);
+            ui.redraw_view(view);
+        }
+        true
+    });
 }
 
 pub fn color_rect(ui: &mut Ui, page: NodeId) {

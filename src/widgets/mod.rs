@@ -3,6 +3,7 @@
 mod buttons;
 mod containers;
 mod display;
+mod gl_view;
 mod lists;
 mod ranges;
 mod scroll;
@@ -15,6 +16,7 @@ pub use containers::{
     PanelContainer, ScrollContainer, SplitContainer, TabContainer, VBoxContainer, VSplitContainer,
 };
 pub use display::{ColorRect, HSeparator, ImageFit, Label, ProgressBar, Separator, TextureRect, VSeparator};
+pub use gl_view::GlView;
 pub use lists::{ItemList, PopupMenu};
 pub use ranges::{HSlider, Slider, SpinBox, VSlider};
 pub use text_edit::TextEdit;

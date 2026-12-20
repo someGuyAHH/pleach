@@ -3,7 +3,7 @@
 //! Run with `PLEACH_SHOTS=some/folder` to also save a picture of every example.
 
 #![cfg(not(target_os = "macos"))] // It has no EGL.
-#![allow(clippy::duplicate_mod)] // Two examples share their pictures.
+#![allow(clippy::duplicate_mod)] // The examples share their pictures.
 
 use std::time::Duration;
 
@@ -11,6 +11,8 @@ use pleach::{prelude::*, render::Headless, testing::Harness};
 
 #[path = "../examples/gallery.rs"]
 mod gallery;
+#[path = "../examples/glview.rs"]
+mod glview;
 #[path = "../examples/hello.rs"]
 mod hello;
 #[path = "../examples/importer.rs"]
@@ -163,7 +165,7 @@ fn many_glyph_sizes_survive_a_full_atlas(gpu: &mut Headless) {
 fn examples(gpu: &mut Headless) {
     /// Name, width, the example, and what to do with it first.
     type Shot = (&'static str, f32, fn(&mut Ui), fn(&mut Harness));
-    let shots: [Shot; 13] = [
+    let shots: [Shot; 14] = [
         ("hello", 400.0, hello::build, |_| {}),
         ("importer", 720.0, importer::build, |_| {}),
         ("importer-dark", 720.0, importer::build, |t| t.ui.set_system_dark(true)),
@@ -202,6 +204,7 @@ fn examples(gpu: &mut Headless) {
             tab(t, 1);
         }),
         ("overlay", 720.0, overlay::build, |_| {}),
+        ("glview", 800.0, glview::build, |_| {}),
     ];
     let folder = std::env::var_os("PLEACH_SHOTS").map(std::path::PathBuf::from);
     for (name, w, build, act) in shots {

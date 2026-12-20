@@ -135,17 +135,18 @@ impl Screen {
             let context = context.make_current(&surface)?;
             // Not every driver supports this, and nothing breaks without it.
             surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN)).ok();
-            let gl = glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s).cast());
-            Ok(Screen { renderer: GlRenderer::new(gl)?, surface, context, window })
+            let renderer = GlRenderer::from_loader(move |s| display.get_proc_address(s).cast())?;
+            Ok(Screen { renderer, surface, context, window })
         }
     }
 }
 
+/// Fields are dropped top to bottom, so views are cleaned up while the application's data exists.
 struct Runner {
+    screen: Option<Screen>,
     ui: Ui,
     title: String,
     size: Vec2,
-    screen: Option<Screen>,
     error: Option<crate::Error>,
     cursor: Cursor,
     min: Vec2,
@@ -209,6 +210,8 @@ impl Runner {
             s.renderer.render(&list, &mut self.ui.text, (size.width, size.height), scale);
             s.window.pre_present_notify();
             s.surface.swap_buffers(&s.context)?;
+            s.renderer.presented();
+            self.ui.views_failed(s.renderer.take_failures());
         }
         Ok(())
     }
@@ -239,7 +242,8 @@ impl Runner {
             self.min = min;
             self.grow_to(min);
         }
-        let Some(s) = &self.screen else { return };
+        let Some(s) = &mut self.screen else { return };
+        s.renderer.clean_up_views();
         if let Some(t) = self.ui.title.take() {
             s.window.set_title(&t);
         }
@@ -363,6 +367,7 @@ impl ApplicationHandler for Runner {
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.ui.inbox.close();
+        self.screen = None;
     }
 }
 

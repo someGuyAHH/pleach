@@ -12,7 +12,7 @@ To see them all working, run `cargo run --example preview`.
 | [OptionButton](#optionbutton) | [ColorRect](#colorrect) | [GridContainer](#gridcontainer) |
 | [LineEdit](#lineedit) | [HSeparator](#hseparator) | [MarginContainer](#margincontainer) |
 | [TextEdit](#textedit) | [VSeparator](#vseparator) | [PanelContainer](#panelcontainer) |
-| [SpinBox](#spinbox) | | [CenterContainer](#centercontainer) |
+| [SpinBox](#spinbox) | [GlView](#glview) | [CenterContainer](#centercontainer) |
 | [HSlider](#hslider) | | [HSplitContainer](#hsplitcontainer) |
 | [VSlider](#vslider) | | [VSplitContainer](#vsplitcontainer) |
 | [ItemList](#itemlist) | | [ScrollContainer](#scrollcontainer) |
@@ -80,6 +80,7 @@ Signals are sent when the **user** does something. Calling `set_...` never sends
 | ItemList | `ITEM_SELECTED` | `usize` | Another row is selected |
 | ItemList | `ITEM_ACTIVATED` | `usize` | Double click or Enter |
 | PopupMenu | `ITEM_SELECTED` | `usize` | A row is picked |
+| GlView | `FAILED` | `String` | The content could not be set up. The one signal the user has no part in |
 | HSplitContainer, VSplitContainer | `DRAGGED` | `f32` | Each move of the handle |
 | TabContainer | `TAB_CHANGED` | `usize` | Another tab is opened |
 
@@ -378,7 +379,7 @@ fn build(ui: &mut Ui, parent: NodeId) {
 
 ## Display
 
-These show something and send no signals. The pointer passes through them.
+These show something and, except for [GlView](#glview), send no signals. The pointer passes through them.
 
 ### Label
 
@@ -460,6 +461,48 @@ fn build(ui: &mut Ui, parent: NodeId) -> pleach::Result {
     Ok(())
 }
 ```
+
+### GlView
+
+Shows what your own OpenGL code draws, such as a video or a 3D scene.
+
+- **Create:** `GlView::new(content)`, where `content` implements `GlContent`
+- **New frame:** `ui.redraw_view(view)` draws the window again without a new layout. From another thread, send it through `ui.remote()`.
+- **Signal:** `FAILED` with a message if `setup` returns an error. The view then stays empty.
+
+| `GlContent` | Runs |
+| --- | --- |
+| `setup(&mut self, gl: &GlLoader)` | Once, before the first frame. `gl.get_proc_address` finds OpenGL functions |
+| `draw(&mut self, target: &GlTarget)` | While the view is visible, after `redraw_view` and for each new size |
+| `presented(&mut self)` | After the window has shown a new frame. Optional |
+| `cleanup(&mut self)` | Once, when the node is removed or the window closes, before your `ui.insert_state` data is dropped. Optional |
+
+The context is OpenGL 3.3 core or later. It is current in all four, with its state at the defaults, and Pleach resets what it needs afterwards. Don't keep the framebuffer in `target`, since it changes with the size.
+
+`target.width` and `target.height` are physical pixels, zoom included. Fill all of it: the view is always opaque, whatever alpha you write. Rows start at the bottom, as in a window. There is no depth buffer, so a 3D scene needs a framebuffer of its own.
+
+The content is drawn into a texture. Other nodes can lie on top, containers can clip it, and moving the pointer over a button does not draw it again. Hiding, resizing or moving the view, also with `ui.reparent`, never sets it up a second time. A hidden view gets no calls to `draw`.
+
+Like [TextureRect](#texturerect), it needs a `min_size` or `expand` to be seen. It can't be written inside `scene!`, because it always needs content. To react to clicks, put it inside a widget of your own.
+
+```rust
+use std::{thread, time::Duration};
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId, scene: impl GlContent) {
+    let view = ui.add(parent, GlView::new(scene).v_expand(true));
+    ui.connect(view, GlView::FAILED, |_, message| eprintln!("{message}"));
+
+    let remote = ui.remote();
+    thread::spawn(move || {
+        while remote.run(move |ui| ui.redraw_view(view)) {
+            thread::sleep(Duration::from_millis(40));
+        }
+    });
+}
+```
+
+`cargo run --example glview` is a complete program.
 
 ### ColorRect
 

@@ -32,6 +32,7 @@ cargo run --example preview     a page for every node, with a live log of its si
 cargo run --example importer    a desktop tool with a form and a job
 cargo run --example gallery     the widgets side by side, in every theme
 cargo run --example overlay     anchored panels over a picture, as in a game
+cargo run --example glview      your own OpenGL scene, driven from another thread
 ```
 
 ## The tree
@@ -81,7 +82,7 @@ Minimum sizes travel up the tree and rectangles come back down. A node never get
 
 Containers: `HBoxContainer`, `VBoxContainer`, `GridContainer`, `MarginContainer`, `PanelContainer`, `CenterContainer`, `HSplitContainer`, `VSplitContainer`, `ScrollContainer` and `TabContainer`. A `Control` places its children by their anchors.
 
-Widgets: `Label`, `Button`, `CheckBox`, `Switch`, `OptionButton`, `LineEdit`, `TextEdit`, `SpinBox`, `HSlider`, `VSlider`, `ProgressBar`, `ItemList`, `PopupMenu`, `TextureRect`, `ColorRect`, `HSeparator` and `VSeparator`.
+Widgets: `Label`, `Button`, `CheckBox`, `Switch`, `OptionButton`, `LineEdit`, `TextEdit`, `SpinBox`, `HSlider`, `VSlider`, `ProgressBar`, `ItemList`, `PopupMenu`, `TextureRect`, `GlView`, `ColorRect`, `HSeparator` and `VSeparator`.
 
 The [node reference](docs/nodes.md) has the settings, signals, keys and an example for each of them.
 
@@ -237,6 +238,10 @@ impl Widget for Rating {
 
 It can now go anywhere a built-in widget can, with the same settings: `ui.add(root, Rating::default().h(Align::Center).tooltip("Your rating"))`. A container is a widget that also implements `arrange` and gives each child a rectangle with `cx.place_in`.
 
+## Your own OpenGL
+
+A `GlView` is a node whose content you draw yourself, for example a video player or a 3D scene. Implement `GlContent`, which is called with the window's context, and call `ui.redraw_view(view)` for each new frame. That skips the layout, and the rest of the interface is drawn around and on top of it as usual. See [GlView](docs/nodes.md#glview) for the details.
+
 ## Testing an interface
 
 `testing::Harness` runs an interface without a window or a graphics driver. It has its own clock, so tests with timers are instant.
@@ -279,6 +284,7 @@ assert!(t.ui[check].get_on());
 
 - Tested on Linux, with X11 and Wayland. It compiles for Windows and macOS, but has not been run there.
 - On X11, `ui.is_fullscreen` does not notice when the desktop itself changes it, for example through a window menu.
+- A `GlView` is always opaque, and cannot get at the native display, which some kinds of hardware video decoding need.
 - One window per application. Menus and tooltips are drawn inside it, so they cannot reach past its edge.
 - No screen reader support, right-to-left editing or animation.
 

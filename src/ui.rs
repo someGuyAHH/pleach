@@ -24,6 +24,7 @@ use crate::{
     text::TextSystem,
     theme::{Part, State, Theme},
     widget::{Cursor, Event, Handle, Key, KeyPress, Mods, MouseButton, NodeId, Props, Widget, short_type_name},
+    widgets::GlView,
 };
 
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
@@ -1176,6 +1177,28 @@ impl Ui {
     /// Whether anything changed since the last [`Ui::paint`].
     pub fn needs_redraw(&self) -> bool {
         self.needs_redraw || self.needs_layout
+    }
+
+    /// Asks a [`GlView`] for a new frame. This draws the window again without a new layout, so it
+    /// suits content that moves all the time.
+    ///
+    /// A hidden view draws once it is visible again. A view that has been removed is ignored, since
+    /// the request may come from another thread.
+    pub fn redraw_view(&mut self, view: Handle<GlView>) {
+        let Some(n) = self.nodes.get(view.id) else { return };
+        if let Some(v) = n.get::<GlView>() {
+            v.surface.0.stale.set(true);
+        }
+        if n.placed == self.pass {
+            self.request_redraw();
+        }
+    }
+
+    /// Passes on what went wrong while views were set up.
+    pub(crate) fn views_failed(&mut self, failures: Vec<(NodeId, String)>) {
+        for (node, message) in failures {
+            self.emit_from(node, GlView::FAILED.name(), message);
+        }
     }
 
     /// Draws the whole interface into a list for a renderer.

@@ -9,6 +9,8 @@ mod art;
 mod containers;
 mod display;
 mod inputs;
+#[path = "../shared/waves.rs"]
+mod waves;
 
 pub struct Page {
     /// The type of the node it shows, and the name of the page's own node.
@@ -18,7 +20,7 @@ pub struct Page {
 }
 
 #[rustfmt::skip]
-pub const PAGES: [Page; 28] = [
+pub const PAGES: [Page; 29] = [
     Page { name: "Button", build: inputs::button, about: "Earn coins, then hire helpers to earn them for you. The second button is disabled until you can afford it." },
     Page { name: "CheckBox", build: inputs::check_box, about: "Tick things off. The box at the top ticks them all, and follows along when you do it one by one." },
     Page { name: "Switch", build: inputs::switch, about: "Each switch lights a lamp. The main switch disables the whole group at once." },
@@ -33,6 +35,7 @@ pub const PAGES: [Page; 28] = [
     Page { name: "Label", build: display::label, about: "Type the text and change how it is shown." },
     Page { name: "ProgressBar", build: display::progress_bar, about: "A pretend download, driven by a timer. Change its speed while it runs." },
     Page { name: "TextureRect", build: display::texture_rect, about: "Resize the frame to see how each fit treats the picture." },
+    Page { name: "GlView", build: display::gl_view, about: "A small sea, drawn by this example's own OpenGL code. Each new frame redraws the window without a new layout." },
     Page { name: "ColorRect", build: display::color_rect, about: "Mix a colour with the sliders, or type a code such as 2f4fc0 and press Enter." },
     Page { name: "HSeparator", build: display::h_separator, about: "A journal. Each new line gets a separator above it." },
     Page { name: "VSeparator", build: display::v_separator, about: "Separators divide this toolbar into groups. The buttons change the text below." },
