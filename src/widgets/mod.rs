@@ -9,6 +9,7 @@ mod ranges;
 mod scroll;
 mod text_edit;
 mod text_field;
+mod virtual_list;
 
 pub use buttons::{Button, CheckBox, OptionButton, Switch};
 pub use containers::{
@@ -21,6 +22,8 @@ pub use lists::{ItemList, PopupMenu};
 pub use ranges::{HSlider, Slider, SpinBox, VSlider};
 pub use text_edit::TextEdit;
 pub use text_field::LineEdit;
+pub(crate) use virtual_list::Row;
+pub use virtual_list::{RowMenu, RowsDropped, RowsMoved, VirtualList};
 
 /// Generates the three accessors every plain setting has: a chained one for building
 /// (`value(v)`), one for changing it later (`set_value(v)`) and one for reading it (`get_value()`).

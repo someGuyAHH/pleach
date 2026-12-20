@@ -20,7 +20,7 @@ pub struct Page {
 }
 
 #[rustfmt::skip]
-pub const PAGES: [Page; 31] = [
+pub const PAGES: [Page; 32] = [
     Page { name: "Button", build: inputs::button, about: "Earn coins, then hire helpers to earn them for you. The second button is disabled until you can afford it." },
     Page { name: "CheckBox", build: inputs::check_box, about: "Tick things off. The box at the top ticks them all, and follows along when you do it one by one." },
     Page { name: "Switch", build: inputs::switch, about: "Each switch lights a lamp. The main switch disables the whole group at once." },
@@ -31,6 +31,7 @@ pub const PAGES: [Page; 31] = [
     Page { name: "HSlider", build: inputs::h_slider, about: "Two sliders that move each other. Setting a value from code sends no signal, so they never loop. Drag the third one while it plays: it waits for you." },
     Page { name: "VSlider", build: inputs::v_slider, about: "An equaliser. Pick a preset, or move the bands together." },
     Page { name: "ItemList", build: inputs::item_list, about: "A to-do list. Double-click a row or press Enter to mark it as done." },
+    Page { name: "VirtualList", build: inputs::virtual_list, about: "Ten thousand songs, of which only the ones in sight exist. Drag some to the queue, and change the order there with the mouse or Alt+Up and Alt+Down." },
     Page { name: "PopupMenu", build: inputs::popup_menu, about: "Every row opens its own menu, and the choice acts on that row. Removing one asks first, in a dialog." },
     Page { name: "Label", build: display::label, about: "Type the text and change how it is shown." },
     Page { name: "ProgressBar", build: display::progress_bar, about: "A pretend download, driven by a timer. Change its speed while it runs." },

@@ -64,8 +64,9 @@ fn every_node_in_the_library_has_a_page() {
     let exports = include_str!("../src/widgets/mod.rs");
     let exports = exports.lines().skip_while(|l| !l.starts_with("pub use")).take_while(|l| !l.is_empty());
     let exports = exports.collect::<String>();
-    // Shared types behind the H and V versions, and a setting.
+    // Shared types behind the H and V versions, a setting, and what some signals carry.
     let not_nodes = ["BoxContainer", "SplitContainer", "Separator", "Slider", "ImageFit"];
+    let not_nodes = [&not_nodes[..], &["Row", "RowMenu", "RowsDropped", "RowsMoved"]].concat();
     let nodes: Vec<_> = exports
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.starts_with(char::is_uppercase) && !not_nodes.contains(w))
@@ -440,4 +441,39 @@ fn gl_view_asks_for_frames_until_the_speed_is_zero() {
     t.ui.paint();
     t.advance(Duration::from_millis(100));
     assert!(!t.ui.needs_redraw());
+}
+
+#[test]
+fn virtual_list_fills_a_queue() {
+    let (mut t, p) = page("VirtualList");
+    let [library, queue] = ["Library", "Queue"].map(|n| {
+        let panel = t.ui.find(p, n).unwrap();
+        t.ui.cast::<VirtualList>(t.ui.children(panel)[0]).unwrap()
+    });
+    t.ui.layout();
+    let title = |t: &Harness, list: Handle<VirtualList>, i: usize| text(t, t.ui.children(list)[i], "Title");
+    let row =
+        |t: &mut Harness, list: Handle<VirtualList>, i: usize| t.rect(list).pos() + vec2(80.0, i as f32 * 48.0 + 24.0);
+    // Two songs dragged between the first two, then one by double click.
+    let (a, b) = (title(&t, library, 1), title(&t, library, 2));
+    t.ui[library].set_selected([1, 2]);
+    let (from, to) = (row(&mut t, library, 1), row(&mut t, queue, 1) - vec2(0.0, 20.0));
+    t.drag(from, to);
+    t.ui.layout();
+    assert_eq!((title(&t, queue, 1), title(&t, queue, 2), t.ui[queue].get_count()), (a, b.clone(), 6));
+    let at = row(&mut t, library, 5);
+    t.double_click_at(at);
+    assert_eq!(t.ui[queue].get_count(), 7);
+    // To the top with the keyboard, and out again with its button.
+    let at = row(&mut t, queue, 2);
+    t.click_at(at);
+    t.key_with(Key::Up, Mods::ALT);
+    t.key_with(Key::Up, Mods::ALT);
+    t.ui.layout();
+    assert_eq!(title(&t, queue, 0), b);
+    let out = t.ui.get::<Button>(t.ui.children(queue)[0], "Do");
+    t.click(out);
+    t.ui.layout();
+    assert_ne!(title(&t, queue, 0), b);
+    assert_eq!(t.ui[queue].get_count(), 6);
 }

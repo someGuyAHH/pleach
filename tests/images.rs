@@ -295,3 +295,18 @@ fn a_texture_can_be_loaded_without_a_node() {
     wait(&mut t, &rx);
     assert_eq!(*t.ui.state::<Vec<String>>(), ["100 x 50", "failed", "1000 x 500"]);
 }
+
+#[test]
+fn a_list_of_covers_loads_only_those_in_sight() {
+    let (mut t, col, rx) = live();
+    let log = Log::default();
+    let l = log.clone();
+    let list = VirtualList::new(40.0, move |_, i| TextureRect::from_source(logged(&i.to_string(), &l)));
+    let list = t.ui.add(col, list.count(10_000).v_expand(true));
+    while shown(&mut t).len() < 10 {
+        wait(&mut t, &rx);
+    }
+    assert_eq!(log.lock().unwrap().len(), 10);
+    t.ui[list].refresh();
+    assert_eq!(shown(&mut t).len(), 10, "no flicker");
+}

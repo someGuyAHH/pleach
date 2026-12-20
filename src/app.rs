@@ -499,6 +499,7 @@ fn named_key(n: NamedKey) -> Key {
         NamedKey::End => Key::End,
         NamedKey::PageUp => Key::PageUp,
         NamedKey::PageDown => Key::PageDown,
+        NamedKey::ContextMenu => Key::Menu,
         NamedKey::MediaPlayPause | NamedKey::MediaPlay | NamedKey::MediaPause => Key::PlayPause,
         NamedKey::MediaStop => Key::Stop,
         NamedKey::MediaTrackNext => Key::NextTrack,

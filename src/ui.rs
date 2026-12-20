@@ -14,6 +14,9 @@ use std::{
 
 use slotmap::{SlotMap, new_key_type};
 
+mod rows;
+
+use self::rows::RowDrag;
 use crate::{
     cx::Cx,
     draw::{DrawList, Painter},
@@ -28,7 +31,7 @@ use crate::{
     text::TextSystem,
     theme::{Part, State, Theme},
     widget::{Cursor, Event, Handle, Key, KeyPress, Mods, MouseButton, NodeId, Props, Widget, short_type_name},
-    widgets::{GlView, TextureRect},
+    widgets::{GlView, TextureRect, VirtualList},
 };
 
 /// The signal behind [`Ui::on_pointer_over`]. No widget can declare one without a name.
@@ -207,6 +210,12 @@ pub struct Ui {
     pub(crate) hovered: Option<NodeId>,
     pub(crate) focused: Option<NodeId>,
     captured: Option<(NodeId, MouseButton)>,
+    /// Lists that were placed and may need other rows.
+    lists: Vec<NodeId>,
+    /// Whether a row could not be built again because the pointer holds something in it.
+    rows_wait: bool,
+    drag: Option<RowDrag>,
+    laying_out: bool,
     focus_by_keyboard: bool,
     pointer: Option<Vec2>,
     /// Nodes with an [`Ui::on_pointer_over`] handler, and what it was last told.
@@ -288,6 +297,10 @@ impl Ui {
             hovered: None,
             focused: None,
             captured: None,
+            lists: Vec::new(),
+            rows_wait: false,
+            drag: None,
+            laying_out: false,
             focus_by_keyboard: false,
             pointer: None,
             watched: HashMap::new(),
@@ -379,6 +392,7 @@ impl Ui {
         self.hovered = lost(self.hovered);
         self.focused = lost(self.focused);
         self.captured = self.captured.filter(|(n, _)| !gone.contains(n));
+        self.drag = self.drag.take().filter(|d| !gone.contains(&d.from));
         self.watched.retain(|n, _| !gone.contains(n));
         self.looks.retain(|n, _| !gone.contains(n));
         self.tweens.retain(|t| !gone.contains(&t.node));
@@ -950,7 +964,8 @@ impl Ui {
 
     /// Brings every rectangle up to date. Does nothing if nothing changed.
     pub fn layout(&mut self) {
-        if !self.needs_layout {
+        // Building the rows of a list may ask for a layout, which is the one going on.
+        if !self.needs_layout || std::mem::replace(&mut self.laying_out, true) {
             return;
         }
         // Heights that depend on widths settle in two rounds; the rest is a safety margin.
@@ -962,13 +977,14 @@ impl Ui {
             for i in 0..self.popups.len() {
                 self.place_popup(i);
             }
+            self.update_lists();
             let pass = self.pass;
             let settled = |n: &Node| n.placed != pass || n.assumed_width.is_none_or(|w| (w - n.rect.w).abs() < 0.5);
             if self.nodes.values().all(settled) {
                 break;
             }
         }
-        self.needs_layout = false;
+        (self.needs_layout, self.laying_out) = (false, false);
         if let Some(f) = self.focused
             && !self.is_shown(f)
         {
@@ -1060,6 +1076,9 @@ impl Ui {
                     && b == button
                 {
                     self.captured = None;
+                    if std::mem::take(&mut self.rows_wait) {
+                        self.request_layout();
+                    }
                     let pos = self.pointer.unwrap_or(vec2(-1.0, -1.0));
                     let inside = self.contains(id) && self.hit(pos).is_some_and(|h| self.ancestors(h).any(|a| a == id));
                     self.deliver(id, &Event::Release { pos, button, inside });
@@ -1121,6 +1140,9 @@ impl Ui {
         self.blink_start = self.now;
         self.request_redraw();
         let (key, mods) = (k.key, k.mods);
+        if key == Key::Escape && self.is_dragging_rows() {
+            return self.cancel_row_drag();
+        }
         if let Some(p) = self.popups.last().filter(|p| p.is_attached())
             && LIST_KEYS.contains(&key)
             && !mods.ctrl
@@ -1352,6 +1374,7 @@ impl Ui {
         self.blink_start = self.now;
         self.request_redraw();
         if self.focused != Some(id) {
+            self.enter_row(id);
             if let Some(old) = self.focused.replace(id) {
                 self.queue.push_back(Queued::Event(old, Event::Blur));
             }
@@ -1395,7 +1418,11 @@ impl Ui {
             if self.focusable(id) {
                 out.push(id);
             }
-            self.children(id).iter().for_each(|c| self.collect_stops(*c, out));
+            match self.node(id).get::<VirtualList>() {
+                // Only the current row, or Tab would take forever to get out.
+                Some(list) => list.current_node().into_iter().for_each(|row| self.collect_stops(row, out)),
+                None => self.children(id).iter().for_each(|c| self.collect_stops(*c, out)),
+            }
         }
     }
 

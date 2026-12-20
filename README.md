@@ -83,7 +83,7 @@ Minimum sizes travel up the tree and rectangles come back down. A node never get
 
 Containers: `HBoxContainer`, `VBoxContainer`, `GridContainer`, `FlowContainer`, `MarginContainer`, `PanelContainer`, `CenterContainer`, `HSplitContainer`, `VSplitContainer`, `ScrollContainer` and `TabContainer`. A `Control` places its children by their anchors.
 
-Widgets: `Label`, `Button`, `CheckBox`, `Switch`, `OptionButton`, `LineEdit`, `TextEdit`, `SpinBox`, `HSlider`, `VSlider`, `ProgressBar`, `ItemList`, `PopupMenu`, `TextureRect`, `IconRect`, `GlView`, `ColorRect`, `HSeparator` and `VSeparator`.
+Widgets: `Label`, `Button`, `CheckBox`, `Switch`, `OptionButton`, `LineEdit`, `TextEdit`, `SpinBox`, `HSlider`, `VSlider`, `ProgressBar`, `ItemList`, `VirtualList`, `PopupMenu`, `TextureRect`, `IconRect`, `GlView`, `ColorRect`, `HSeparator` and `VSeparator`.
 
 The [node reference](docs/nodes.md) has the settings, signals, keys and an example for each of them.
 
@@ -321,6 +321,9 @@ assert!(t.ui[check].get_on());
 - `ui.is_minimized` does not work on Wayland, which does not tell. On X11 it can be a quarter of a second late.
 - On X11, `ui.is_fullscreen` does not notice when the desktop itself changes it, for example through a window menu.
 - A `GlView` is always opaque, and cannot get at the native display, which some kinds of hardware video decoding need.
+- All rows of a `VirtualList` have the same height. Past about 200,000 rows it no longer scrolls pixel by pixel.
+- Rows can be dragged between the rows of a list, but not onto one, and nothing but list rows can be dragged.
+- Pictures from an `ImageSource` are not animated, and there is no network code: download files yourself.
 - One window per application. Menus, dialogs and tooltips are drawn inside it, so they cannot reach past its edge.
 - No screen reader support or right-to-left editing.
 - Parts of a node that overlap show through each other while it fades. Text in a scaled node is a little soft.

@@ -17,7 +17,7 @@ To see them all working, run `cargo run --example preview`.
 | [VSlider](#vslider) | | [VSplitContainer](#vsplitcontainer) |
 | [ItemList](#itemlist) | | [ScrollContainer](#scrollcontainer) |
 | [PopupMenu](#popupmenu) | | [TabContainer](#tabcontainer) |
-| | | [FlowContainer](#flowcontainer) |
+| [VirtualList](#virtuallist) | | [FlowContainer](#flowcontainer) |
 
 ## Using any node
 
@@ -82,6 +82,7 @@ Signals are sent when the **user** does something. Calling `set_...` never sends
 | HSlider, VSlider | `DRAG_ENDED` | `f32` | Released, even if nothing changed |
 | ItemList | `ITEM_SELECTED` | `usize` | Another row is selected |
 | ItemList | `ITEM_ACTIVATED` | `usize` | Double click or Enter |
+| VirtualList | several | | See [VirtualList](#virtuallist) |
 | PopupMenu | `ITEM_SELECTED` | `usize` | A row is picked |
 | GlView | `FAILED` | `String` | The content could not be set up. The user has no part in this one, nor in the next two |
 | TextureRect | `LOADED` | `Vec2` | The picture from its `source` is there |
@@ -390,6 +391,70 @@ fn build(ui: &mut Ui, parent: NodeId) {
     ui.connect(files, ItemList::ITEM_ACTIVATED, move |ui, i| println!("Open {}", ui[files].get_items()[i]));
 }
 ```
+
+### VirtualList
+
+A list of any length whose rows you build yourself, from any nodes. Only the rows in sight exist, so ten thousand cost as little as ten.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `count` | `usize`, number of rows | `0` |
+| `reorderable` | `bool`, the user can move rows | `false` |
+| `draggable` | `bool`, rows can be dragged to other lists | `false` |
+| `accepts_rows` | `bool`, takes rows of other lists | `false` |
+
+- **Create:** `VirtualList::new(height, |ui, i| ...)`. Every row has that height, and the closure returns the node for row `i`.
+- **While building only:** `.on_built(|ui, row, i| ...)` runs with every new row, to connect the signals of what is in it (`set_on_built` does it later, if it needs the list's own handle). `.key(|ui, i| ...)` gives a `u64` that stays with a row wherever it goes. `.fixed(|ui, i| ...)` says which rows are headings. Those cannot be selected, dragged or activated.
+- **Your data has changed:** call `set_count(n)` if there are more or fewer rows, `refresh()` if not, and `refresh_row(i)` for a single one.
+- **Read and change:** `get_selected()`, `set_selected([1, 2])`, `is_selected(i)`, `get_current()` and `scroll_to_row(i)`.
+- **Mouse:** click, Ctrl+click and Shift+click select. A click below the rows selects nothing.
+- **Keys:** arrows, Page Up, Page Down, Home and End move. With Shift they select a range, and with Ctrl they leave the selection alone. Ctrl+Space selects one more row, Ctrl+A all of them. Alt+Up and Alt+Down move rows, if `reorderable`. Tab goes to the buttons of the current row only. Plain Space is left to you.
+
+| Signal | Value | Sent when |
+| --- | --- | --- |
+| `SELECTION_CHANGED` | `()` | The user selects other rows |
+| `ROW_ACTIVATED` | `usize` | Double click or Enter |
+| `MENU_REQUESTED` | `RowMenu { row, pos }` | Right click, the menu key or Shift+F10 |
+| `ROWS_MOVED` | `RowsMoved { rows, to }` | The user moves rows within the list |
+| `ROWS_DROPPED` | `RowsDropped { from, rows, to }` | Rows of the list `from` are dropped here |
+
+```rust
+use pleach::prelude::*;
+
+struct Queue(Vec<(u64, String)>);
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    ui.insert_state(Queue(vec![(7, "Paper Harbour".into()), (3, "Quiet Machines".into())]));
+    let rows = VirtualList::new(40.0, |ui, i| {
+        let title = ui.state::<Queue>().0[i].1.clone();
+        scene! {
+            HBoxContainer {
+                Label { text: title, ellipsis: true, h_expand: true }
+                Button { name: "Play", text: "Play" }
+            }
+        }
+    });
+    let rows = rows.key(|ui, i| ui.state::<Queue>().0[i].0).on_built(|ui, row, i| {
+        let play: Handle<Button> = ui.get(row, "Play");
+        ui.connect(play, Button::PRESSED, move |_, _| println!("Play song {i}"));
+    });
+    let list = ui.add(parent, rows.count(2).reorderable(true).v_expand(true));
+    ui.connect(list, VirtualList::ROWS_MOVED, move |ui, moved| {
+        moved.apply(&mut ui.state_mut::<Queue>().0);
+        ui[list].refresh();
+    });
+}
+```
+
+The list never changes your data. `ROWS_MOVED` and `ROWS_DROPPED` only say what the user wants, and `to` is the row they should go in front of, counted before anything moves.
+
+A row is built when it comes into sight and removed when it leaves, so anything that should last belongs in your data. One that has focus, or that the mouse holds, stays. With a `key`, the selection and the scroll position follow their rows through a refresh. Without it they go by index.
+
+While rows are dragged, a line shows where they will land, the list scrolls near its edges, and Escape calls it off.
+
+It draws no background, so put it in a [PanelContainer](#panelcontainer) if you want one. Labels that may be too long need `ellipsis`. It asks for three rows of height at most, so give it `v_expand` or a `min_size`.
+
+The list can also be a popup itself, for example suggestions with `ui.attach_popup`. Then it gets the arrow keys and Enter while the user types, and a single click activates a row.
 
 ### PopupMenu
 

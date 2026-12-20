@@ -567,6 +567,118 @@ pub fn item_list(ui: &mut Ui, page: NodeId) {
 
 const SONGS: [&str; 3] = ["Morning ferry", "Salt and rope", "Last light"];
 
+/// Songs are numbers here, and their names are made up from them.
+struct Music {
+    queue: Vec<u64>,
+    /// How many times something was queued, so that the same song can be in there twice.
+    added: u64,
+}
+
+const LIBRARY_SIZE: u64 = 10_000;
+const ADD: Icon = Icon::path("M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z", 24.0);
+const REMOVE: Icon = Icon::path("M5 11h14v2H5z", 24.0);
+
+fn song(n: u64) -> (String, String) {
+    let first = ["Paper", "Quiet", "Northern", "Second", "Glass", "Hollow", "Golden", "Slow", "Borrowed"];
+    let second =
+        ["Harbour", "Machines", "Lights", "Summer", "Letters", "River", "Station", "Fever", "Garden", "Stairs"];
+    let artist = ["The Lamplighters", "Ada Moreno", "Low Tide", "Ivo & Son", "Marrow", "Kestrel Radio", "Nine Doors"];
+    let pick = |from: &[&str], by: u64| from[(n / by) as usize % from.len()].to_string();
+    (format!("{} {}", pick(&first, 1), pick(&second, 7)), pick(&artist, 3))
+}
+
+/// The row of a song, with one button. The colour stands in for its cover.
+fn song_row(n: u64, icon: Icon) -> Scene {
+    let (title, artist) = song(n);
+    let hue = |k: u64| (60 + n * k % 160) as u8;
+    scene! {
+        MarginContainer {
+            margin: 5.0,
+            HBoxContainer {
+                ColorRect { color: Color::rgb(hue(37), hue(61), hue(97)), min_size: (34, 34), v: Align::Center }
+                VBoxContainer {
+                    gap: 0.0, h_expand: true, v: Align::Center,
+                    Label { name: "Title", text: title, ellipsis: true }
+                    Label { text: artist, ellipsis: true, variation: "muted" }
+                }
+                Button { name: "Do", icon: icon, variation: "flat", v: Align::Center }
+            }
+        }
+    }
+}
+
+pub fn virtual_list(ui: &mut Ui, page: NodeId) {
+    ui.insert_state(Music { queue: (1..=4).map(|n| n * 1311 % LIBRARY_SIZE).collect(), added: 4 });
+    let s = ui.add(
+        page,
+        scene! {
+            HBoxContainer {
+                v_expand: true, min_size: (0, 300),
+                VBoxContainer {
+                    h_expand: true,
+                    Label { text: "Library", variation: "heading" }
+                    PanelContainer { name: "Library", v_expand: true, padding: 2.0 }
+                }
+                VBoxContainer {
+                    h_expand: true,
+                    Label { text: "Queue", variation: "heading" }
+                    PanelContainer { name: "Queue", v_expand: true, padding: 2.0 }
+                }
+            }
+        },
+    );
+    let [left, right] = ["Library", "Queue"].map(|n| ui.find(s, n).expect("it was just built"));
+    // An entry of the queue is the song and, above that, a number of its own.
+    let queued = |ui: &Ui, i: usize| ui.state::<Music>().queue[i];
+    let queue = VirtualList::new(48.0, move |ui, i| song_row(queued(ui, i) % LIBRARY_SIZE, REMOVE)).key(queued);
+    let queue = ui.add(right, queue.count(4).reorderable(true).accepts_rows(true));
+    let insert = move |ui: &mut Ui, songs: Vec<usize>, at: usize| {
+        let music = ui.state_mut::<Music>();
+        for (n, song) in songs.into_iter().enumerate() {
+            music.added += 1;
+            music.queue.insert(at + n, music.added * LIBRARY_SIZE + song as u64);
+        }
+        let count = music.queue.len();
+        ui[queue].set_count(count);
+    };
+    let take_out = move |ui: &mut Ui, which: Vec<u64>| {
+        let music = ui.state_mut::<Music>();
+        music.queue.retain(|q| !which.contains(q));
+        let count = music.queue.len();
+        ui[queue].set_count(count);
+    };
+    let append = move |ui: &mut Ui, song: usize| {
+        let end = ui[queue].get_count();
+        insert(ui, vec![song], end);
+        ui[queue].scroll_to_row(end);
+    };
+
+    let library = VirtualList::new(48.0, |_, i| song_row(i as u64, ADD)).on_built(move |ui, row, i| {
+        let add = ui.get(row, "Do");
+        on(ui, add, Button::PRESSED, move |ui, _| append(ui, i));
+    });
+    let library = ui.add(left, library.count(LIBRARY_SIZE as usize).draggable(true));
+    on(ui, library, VirtualList::SELECTION_CHANGED, |_, _| {});
+    on(ui, library, VirtualList::ROW_ACTIVATED, append);
+
+    ui[queue].set_on_built(move |ui, row, i| {
+        let (entry, remove) = (queued(ui, i), ui.get(row, "Do"));
+        on(ui, remove, Button::PRESSED, move |ui, _| take_out(ui, vec![entry]));
+    });
+    on(ui, queue, VirtualList::ROWS_DROPPED, move |ui, d| insert(ui, d.rows, d.to));
+    on(ui, queue, VirtualList::ROWS_MOVED, move |ui, m| {
+        m.apply(&mut ui.state_mut::<Music>().queue);
+        ui[queue].refresh();
+    });
+    on(ui, queue, VirtualList::MENU_REQUESTED, move |ui, m| {
+        let menu = ui.open_popup(queue, Rect::at(m.pos, Vec2::ZERO), PopupMenu::new(["Remove"]));
+        on(ui, menu, PopupMenu::ITEM_SELECTED, move |ui, _| {
+            let which = ui[queue].get_selected().into_iter().map(|i| queued(ui, i)).collect();
+            take_out(ui, which);
+        });
+    });
+}
+
 pub fn popup_menu(ui: &mut Ui, page: NodeId) {
     let s = ui.add(
         page,

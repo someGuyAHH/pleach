@@ -159,6 +159,8 @@ pub enum Key {
     PageUp,
     PageDown,
     F(u8),
+    /// The key that opens the menu of whatever has focus.
+    Menu,
     /// The play key, the pause key and the one that does both.
     PlayPause,
     Stop,

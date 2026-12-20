@@ -58,6 +58,7 @@ fn rendering() {
     a_slider_shows_its_second_range(&mut gpu);
     pictures_have_round_corners(&mut gpu);
     shrunk_pictures_stay_smooth(&mut gpu);
+    a_list_shows_its_selection_and_the_drop_line(&mut gpu);
     examples(&mut gpu);
 }
 
@@ -270,6 +271,28 @@ fn shrunk_pictures_stay_smooth(gpu: &mut Headless) {
             assert!(p.0[0].abs_diff(128) < 12, "{} at {side} pixels", p.0[0]);
         }
     }
+}
+
+fn a_list_shows_its_selection_and_the_drop_line(gpu: &mut Headless) {
+    let mut t = Harness::new(120.0, 100.0);
+    let accent = t.ui.theme().palette.accent;
+    let root = t.ui.root();
+    let list = t.ui.add(root, VirtualList::new(20.0, |_, _| Control).count(100).reorderable(true));
+    t.ui[list].set_selected([1]);
+    let img = gpu.capture(&mut t.ui).unwrap();
+    assert_eq!((pixel(&img, 50, 10), pixel(&img, 50, 50)), (PANEL, PANEL));
+    assert!(close(pixel(&img, 1, 30), accent));
+    let tint = pixel(&img, 50, 30);
+    assert!(tint != PANEL && !close(tint, accent), "text stays readable on it: {tint:?}");
+    // The bar on the right is there because not all rows fit.
+    assert_eq!(pixel(&img, 107, 30), PANEL);
+    assert_ne!(pixel(&img, 113, 10), PANEL);
+    t.move_to(vec2(50.0, 30.0));
+    t.press();
+    t.move_to(vec2(50.0, 58.0));
+    let img = gpu.capture(&mut t.ui).unwrap();
+    assert_eq!([59, 60].map(|y| pixel(&img, 50, y)), [accent; 2]);
+    assert_eq!([57, 62].map(|y| pixel(&img, 50, y)), [PANEL; 2]);
 }
 
 fn a_slider_shows_its_second_range(gpu: &mut Headless) {

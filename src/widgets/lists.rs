@@ -88,7 +88,7 @@ impl Rows {
 }
 
 /// Where the arrow and paging keys lead from `from` in a list of `len` rows.
-fn step(key: Key, from: Option<usize>, len: usize, page: usize) -> Option<usize> {
+pub(super) fn step(key: Key, from: Option<usize>, len: usize, page: usize) -> Option<usize> {
     let last = len.checked_sub(1)?;
     Some(match (key, from) {
         (Key::Home, _) => 0,
