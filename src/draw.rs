@@ -8,6 +8,7 @@ use std::{
 
 use crate::{
     geom::{Color, Rect, Vec2, vec2},
+    images,
     motion::{Look, Placement},
     render::GlSurface,
     text::TextLayout,
@@ -39,13 +40,14 @@ impl Texture {
         Texture(Rc::new(TextureData { id: next_id(), width, height, rgba, pixelated: false }))
     }
 
-    /// Decodes a PNG file held in memory.
+    /// Decodes a PNG file held in memory. JPEG and WebP work as well.
     pub fn from_png(data: &[u8]) -> crate::Result<Self> {
-        let img = image::load_from_memory(data)?.into_rgba8();
+        let img = images::decode(data)?;
         Ok(Self::from_rgba(img.width(), img.height(), img.into_raw()))
     }
 
-    /// Loads a PNG file.
+    /// Loads a PNG, JPEG or WebP file. This waits until it is done, so use an
+    /// [`ImageSource`](crate::ImageSource) for pictures that come and go.
     pub fn load(path: impl AsRef<Path>) -> crate::Result<Self> {
         Self::from_png(&std::fs::read(path)?)
     }
@@ -146,6 +148,7 @@ pub enum Shape {
         rect: Rect,
         texture: Texture,
         uv: Rect,
+        radii: [f32; 4],
         alpha: f32,
     },
     /// What a [`GlView`](crate::GlView) shows.
@@ -185,7 +188,11 @@ impl Shape {
                 *rect = at.rect(*rect);
                 *scale *= k;
             }
-            Shape::Image { rect, .. } | Shape::View { rect, .. } => *rect = at.rect(*rect),
+            Shape::Image { rect, radii, .. } => {
+                *rect = at.rect(*rect);
+                radii.iter_mut().for_each(|r| *r *= k);
+            }
+            Shape::View { rect, .. } => *rect = at.rect(*rect),
         }
     }
 }
@@ -328,7 +335,12 @@ impl Painter {
     }
 
     pub fn image(&mut self, rect: Rect, texture: &Texture, uv: Rect) {
-        self.push(Shape::Image { rect, texture: texture.clone(), uv, alpha: self.alpha });
+        self.rounded_image(rect, texture, uv, [0.0; 4]);
+    }
+
+    /// Like [`Painter::image`], with round corners.
+    pub fn rounded_image(&mut self, rect: Rect, texture: &Texture, uv: Rect, radii: [f32; 4]) {
+        self.push(Shape::Image { rect, texture: texture.clone(), uv, radii, alpha: self.alpha });
     }
 
     pub(crate) fn view(&mut self, rect: Rect, surface: &GlSurface) {

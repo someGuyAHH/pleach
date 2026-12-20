@@ -6,7 +6,9 @@ use crate::{
     cx::Cx,
     draw::{Icon, Painter, Texture},
     geom::{Color, Rect, Vec2, vec2},
+    images::{ImageSource, Need, Picture},
     layout::Align,
+    signal::Signal,
     theme::{Part, State},
     widget::Widget,
     widgets::{buttons::icon_size, settings},
@@ -88,40 +90,151 @@ pub enum ImageFit {
     Stretch,
 }
 
-/// Shows a [`Texture`]. Set a `min_size`, since it does not ask for room by itself.
+/// Shows a [`Texture`], or a picture that is loaded from an [`ImageSource`] while the interface goes
+/// on. Set a `min_size`, since it does not ask for room by itself.
 #[derive(Clone, Debug, Default)]
 pub struct TextureRect {
     texture: Option<Texture>,
+    source: Option<ImageSource>,
     fit: ImageFit,
+    radius: f32,
+    /// What the source gave. Its texture is also in `texture`.
+    picture: Option<Picture>,
+    /// Whether a signal has told how loading went.
+    told: bool,
+    failed: bool,
+    /// Whether the picture has changed since it was loaded.
+    outdated: bool,
 }
 
 impl TextureRect {
+    /// Sent when the picture from the source is there, with its size in the file.
+    pub const LOADED: Signal<Self, Vec2> = Signal::new("loaded");
+    /// Sent with the reason when the picture cannot be loaded. It is not tried again before
+    /// [`Ui::forget_image`](crate::Ui::forget_image).
+    pub const LOAD_FAILED: Signal<Self, String> = Signal::new("load_failed");
+
     pub fn new(texture: Texture) -> Self {
-        TextureRect { texture: Some(texture), fit: ImageFit::Cover }
+        Self::default().texture(texture)
+    }
+
+    /// Loads a picture on another thread once it can be seen. A plain area marks its place until then.
+    pub fn from_source(source: ImageSource) -> Self {
+        Self::default().source(source)
     }
 
     settings! {
-        into texture: Option<Texture>, set_texture, get_texture;
         fit: ImageFit, set_fit, get_fit;
+        /// How round the corners of the picture are.
+        radius: f32, set_radius, get_radius;
+    }
+
+    pub fn texture(mut self, v: impl Into<Option<Texture>>) -> Self {
+        self.set_texture(v);
+        self
+    }
+
+    /// Takes the place of the source.
+    pub fn set_texture(&mut self, v: impl Into<Option<Texture>>) {
+        *self = TextureRect { texture: v.into(), fit: self.fit, radius: self.radius, ..Self::default() };
+    }
+
+    /// What is shown right now, also if it came from the source.
+    pub fn get_texture(&self) -> &Option<Texture> {
+        &self.texture
+    }
+
+    pub fn source(mut self, v: impl Into<Option<ImageSource>>) -> Self {
+        self.set_source(v);
+        self
+    }
+
+    /// Takes the place of the texture. Does nothing if it already is the source.
+    pub fn set_source(&mut self, v: impl Into<Option<ImageSource>>) {
+        let source = v.into();
+        if source.is_none() || source != self.source {
+            *self = TextureRect { source, fit: self.fit, radius: self.radius, ..Self::default() };
+        }
+    }
+
+    pub fn get_source(&self) -> &Option<ImageSource> {
+        &self.source
+    }
+
+    /// Returns whether this is news.
+    pub(crate) fn receive(&mut self, result: &Result<Picture, String>) -> bool {
+        match result {
+            Ok(p) => {
+                self.texture = Some(p.texture.clone());
+                self.picture = Some(p.clone());
+                self.outdated = false;
+            }
+            Err(_) => self.failed = true,
+        }
+        !std::mem::replace(&mut self.told, true)
+    }
+
+    pub(crate) fn reload(&mut self) {
+        self.outdated = self.picture.is_some();
+        (self.told, self.failed) = (false, false);
+    }
+
+    /// Gets the picture, or a better one if the node has grown.
+    fn load(&mut self, cx: &mut Cx, source: &ImageSource) {
+        let need = Need::new(cx.rect().size() * cx.ui.scale(), self.fit != ImageFit::Contain);
+        if !self.outdated && self.picture.as_ref().is_some_and(|p| p.is_enough(need)) {
+            // Remembers that it is in use.
+            cx.ui.images.cached(source);
+            return;
+        }
+        if self.failed {
+            return;
+        }
+        let mut found = cx.ui.find_picture(cx.id(), source, need);
+        if found.is_none() && self.picture.is_none() {
+            // A small one is better than none.
+            found = cx.ui.images.cached(source).cloned().map(Ok);
+        }
+        if let Some(result) = found
+            && self.receive(&result)
+        {
+            match result {
+                Ok(p) => cx.emit(Self::LOADED, p.size),
+                Err(e) => cx.emit(Self::LOAD_FAILED, e),
+            }
+        }
+    }
+
+    fn show(&self, r: Rect, p: &mut Painter) {
+        let Some(t) = &self.texture else { return };
+        let (size, full) = (self.picture.as_ref().map_or(t.size(), |p| p.size), Rect::new(0.0, 0.0, 1.0, 1.0));
+        if size.x <= 0.0 || size.y <= 0.0 {
+            return;
+        }
+        let (sx, sy) = (r.w / size.x, r.h / size.y);
+        let (rect, uv) = match self.fit {
+            ImageFit::Stretch => (r, full),
+            ImageFit::Contain => (r.centered(size * sx.min(sy)), full),
+            ImageFit::Cover => (r, full.centered(vec2(sx / sx.max(sy), sy / sx.max(sy)))),
+        };
+        p.rounded_image(rect, t, uv, [self.radius; 4]);
     }
 }
 
 impl Widget for TextureRect {
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
-        let Some(t) = &self.texture else { return };
-        let (r, size, full) = (cx.rect(), t.size(), Rect::new(0.0, 0.0, 1.0, 1.0));
-        if size.x <= 0.0 || size.y <= 0.0 || r.w <= 0.0 || r.h <= 0.0 {
+        let r = cx.rect();
+        if r.w <= 0.0 || r.h <= 0.0 {
             return;
         }
-        let (sx, sy) = (r.w / size.x, r.h / size.y);
-        match self.fit {
-            ImageFit::Stretch => p.image(r, t, full),
-            ImageFit::Contain => p.image(r.centered(size * sx.min(sy)), t, full),
-            ImageFit::Cover => {
-                let s = sx.max(sy);
-                p.image(r, t, full.centered(vec2(sx / s, sy / s)));
-            }
-        }
+        let Some(source) = self.source.clone() else { return self.show(r, p) };
+        self.load(cx, &source);
+        let (there, alpha) = (cx.smooth("there", if self.texture.is_some() { 1.0 } else { 0.0 }), p.alpha);
+        p.alpha = alpha * (1.0 - there);
+        p.rounded(r, [self.radius; 4], cx.theme().palette.line.fade(0.4), Color::TRANSPARENT, 0.0);
+        p.alpha = alpha * there;
+        self.show(r, p);
+        p.alpha = alpha;
     }
 
     fn catches_mouse(&self) -> bool {

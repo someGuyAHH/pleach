@@ -165,7 +165,7 @@ pub fn texture_rect(ui: &mut Ui, page: NodeId) {
                     Label { text: "Picture" }
                     OptionButton {
                         name: "Picture", selected: 0,
-                        items: ["River at dusk", "Brick wall", "Oak planks", "Roof tiles", "Pond water", "Cobble path"],
+                        items: ["River at dusk", "Brick wall", "Oak planks", "Roof tiles", "Pond water", "Cobble path", "A large JPEG"],
                     }
                     Label { text: "Fit" }
                     OptionButton { name: "Fit", items: ["Cover", "Contain", "Stretch"], selected: 0 }
@@ -173,6 +173,8 @@ pub fn texture_rect(ui: &mut Ui, page: NodeId) {
                     HSlider { name: "Width", min: 40.0, max: 600.0, value: 360.0, h_expand: true }
                     Label { text: "Height" }
                     HSlider { name: "Height", min: 40.0, max: 400.0, value: 220.0 }
+                    Label { text: "Corners" }
+                    HSlider { name: "Corners", max: 60.0 }
                 }
                 PanelContainer {
                     padding: 2.0, h: Align::Start,
@@ -186,13 +188,33 @@ pub fn texture_rect(ui: &mut Ui, page: NodeId) {
     pictures.extend(art::textures());
     ui[frame].set_texture(pictures[0].clone());
     let (picture, fit) = (ui.get(s, "Picture"), ui.get(s, "Fit"));
-    on(ui, picture, OptionButton::ITEM_SELECTED, move |ui, i| ui[frame].set_texture(pictures[i].clone()));
+    on(ui, picture, OptionButton::ITEM_SELECTED, move |ui, i| match pictures.get(i) {
+        Some(p) => ui[frame].set_texture(p.clone()),
+        None => ui[frame].set_source(large_jpeg()),
+    });
+    on(ui, frame, TextureRect::LOADED, |_, _| {});
     on(ui, fit, OptionButton::ITEM_SELECTED, move |ui, i| {
         ui[frame].set_fit([ImageFit::Cover, ImageFit::Contain, ImageFit::Stretch][i]);
     });
+    let corners = ui.get(s, "Corners");
+    on(ui, corners, HSlider::VALUE_CHANGED, move |ui, v| ui[frame].set_radius(v));
     let (width, height) = (ui.get(s, "Width"), ui.get(s, "Height"));
     on(ui, width, HSlider::VALUE_CHANGED, move |ui, v| ui.props_mut(frame).min_size.x = v);
     on(ui, height, HSlider::VALUE_CHANGED, move |ui, v| ui.props_mut(frame).min_size.y = v);
+}
+
+/// A photo-sized file, made on the spot. Both that and reading it happen on another thread.
+fn large_jpeg() -> ImageSource {
+    ImageSource::read("large jpeg", || {
+        let picture = image::RgbImage::from_fn(3000, 2000, |x, y| {
+            let (x, y) = (x as f32 / 3000.0, y as f32 / 2000.0);
+            let ring = ((x - 0.5).hypot((y - 0.5) / 1.5) * 60.0).sin() * 0.5 + 0.5;
+            image::Rgb([(x * 255.0) as u8, (ring * 200.0) as u8, (y * 255.0) as u8])
+        });
+        let mut file = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut file, image::ImageFormat::Jpeg)?;
+        Ok(file.into_inner())
+    })
 }
 
 pub fn gl_view(ui: &mut Ui, page: NodeId) {

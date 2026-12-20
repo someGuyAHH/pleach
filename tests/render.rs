@@ -56,6 +56,8 @@ fn rendering() {
     a_dialog_dims_only_what_is_behind(&mut gpu);
     icons_fill_their_outline(&mut gpu);
     a_slider_shows_its_second_range(&mut gpu);
+    pictures_have_round_corners(&mut gpu);
+    shrunk_pictures_stay_smooth(&mut gpu);
     examples(&mut gpu);
 }
 
@@ -237,6 +239,37 @@ fn a_scaled_letter_keeps_its_shape(gpu: &mut Headless) {
     let two = bounds(&gpu.capture(&mut t.ui).unwrap());
     assert!((two.0 / one.0 - 2.0).abs() < 0.1 && (two.1 / one.1 - 2.0).abs() < 0.17, "{one:?} {two:?}");
     assert!((two.2 / one.2 - 4.0).abs() < 1.0, "{one:?} {two:?}");
+}
+
+fn pictures_have_round_corners(gpu: &mut Headless) {
+    let mut t = Harness::new(40.0, 40.0);
+    let root = t.ui.root();
+    let red = Texture::from_rgba(1, 1, vec![RED.r, RED.g, RED.b, 255]);
+    let r = t.ui.add(root, TextureRect::new(red).radius(12.0));
+    let img = gpu.capture(&mut t.ui).unwrap();
+    for (x, y) in [(0, 0), (39, 0), (0, 39), (39, 39), (2, 2)] {
+        assert_eq!(pixel(&img, x, y), PANEL, "at {x}, {y}");
+    }
+    for (x, y) in [(20, 0), (0, 20), (39, 20), (20, 39), (5, 5), (20, 20)] {
+        assert_eq!(pixel(&img, x, y), RED, "at {x}, {y}");
+    }
+    t.ui[r].set_radius(0.0);
+    assert_eq!(pixel(&gpu.capture(&mut t.ui).unwrap(), 0, 0), RED);
+}
+
+fn shrunk_pictures_stay_smooth(gpu: &mut Headless) {
+    // Black and white pixels in turn are an even grey from far away.
+    let board = (0..240 * 240).flat_map(|i| [if (i / 240 + i % 240) % 2 == 0 { 0 } else { 255 }, 0, 0, 255]);
+    let board = Texture::from_rgba(240, 240, board.collect());
+    for side in [100.0, 37.0, 13.0] {
+        let mut t = Harness::new(side, side);
+        let root = t.ui.root();
+        t.ui.add(root, TextureRect::new(board.clone()));
+        let img = gpu.capture(&mut t.ui).unwrap();
+        for p in img.pixels() {
+            assert!(p.0[0].abs_diff(128) < 12, "{} at {side} pixels", p.0[0]);
+        }
+    }
 }
 
 fn a_slider_shows_its_second_range(gpu: &mut Headless) {

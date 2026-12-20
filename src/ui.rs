@@ -19,6 +19,7 @@ use crate::{
     draw::{DrawList, Painter},
     fonts::{Found, Wanted},
     geom::{Color, Rect, Vec2, vec2},
+    images::{ImageSource, Images, Picture},
     motion::{Look, OnFrame, Placement, Running, Smooth, Tween, Value},
     remote::{Inbox, Remote},
     scene::{IntoNode, Scene},
@@ -27,7 +28,7 @@ use crate::{
     text::TextSystem,
     theme::{Part, State, Theme},
     widget::{Cursor, Event, Handle, Key, KeyPress, Mods, MouseButton, NodeId, Props, Widget, short_type_name},
-    widgets::GlView,
+    widgets::{GlView, TextureRect},
 };
 
 /// The signal behind [`Ui::on_pointer_over`]. No widget can declare one without a name.
@@ -189,6 +190,7 @@ pub struct Ui {
     theme: Rc<Theme>,
     system_dark: bool,
     pub(crate) text: TextSystem,
+    pub(crate) images: Images,
 
     /// Size and scale of the window itself, before zooming.
     window: (Vec2, f32),
@@ -274,6 +276,7 @@ impl Ui {
             theme: Rc::new(Theme::default()),
             system_dark: false,
             text: TextSystem::default(),
+            images: Images::new(),
             window: (vec2(640.0, 480.0), 1.0),
             zoom: 1.0,
             screen: None,
@@ -657,6 +660,7 @@ impl Ui {
     pub fn on_wake(&mut self, f: impl Fn() + Send + Sync + 'static) {
         self.inbox.on_wake(Arc::new(f));
         self.text.work_in_background(self.inbox.remote());
+        self.images.work_in_background(self.inbox.remote());
     }
 
     /// Stores application data, one value per type. Handlers reach it with [`Ui::state`] and [`Ui::with_state`].
@@ -1866,8 +1870,33 @@ impl Ui {
         if self.tooltip_shown {
             self.paint_tooltip(&mut p);
         }
+        self.images.skip_unseen(self.frame);
+        // Pictures that were there at once have told so.
+        self.flush();
         self.needs_redraw |= self.is_moving();
         p.list
+    }
+
+    /// Counts up with every frame.
+    pub(crate) fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    /// Hands over a picture that the node may have waited for.
+    pub(crate) fn give_picture(&mut self, node: NodeId, source: &ImageSource, result: &Result<Picture, String>) {
+        let Some(n) = self.nodes.get_mut(node) else { return };
+        let Some(w) = n.get_mut::<TextureRect>().filter(|w| w.get_source().as_ref() == Some(source)) else { return };
+        match (w.receive(result), result) {
+            (false, _) => {}
+            (true, Ok(p)) => self.emit_from(node, TextureRect::LOADED.name(), p.size),
+            (true, Err(e)) => self.emit_from(node, TextureRect::LOAD_FAILED.name(), e.clone()),
+        }
+        self.request_redraw();
+    }
+
+    pub(crate) fn reload_pictures(&mut self, source: &ImageSource) {
+        let all = self.nodes.values_mut().filter_map(|n| n.get_mut::<TextureRect>());
+        all.filter(|w| w.get_source().as_ref() == Some(source)).for_each(TextureRect::reload);
     }
 
     fn paint_node(&mut self, id: NodeId, p: &mut Painter) {
@@ -1958,6 +1987,11 @@ impl Node {
     fn get<T: Widget>(&self) -> Option<&T> {
         let w: &dyn Any = self.widget.as_deref()?;
         w.downcast_ref()
+    }
+
+    fn get_mut<T: Widget>(&mut self) -> Option<&mut T> {
+        let w: &mut dyn Any = self.widget.as_deref_mut()?;
+        w.downcast_mut()
     }
 }
 

@@ -99,6 +99,7 @@ void main() {
         color = premul(v_fill) * clamp(0.5 + v_params.x * 0.5 - length(a - b * h), 0.0, 1.0);
     } else if (kind == 5) {
         color = premul(texture(u_image, v_uv)) * v_fill.a;
+        if (v_radii != vec4(0.0)) color *= clamp(0.5 - box(p, half_size, v_radii), 0.0, 1.0);
     } else {
         color = vec4(texture(u_image, v_uv).rgb, 1.0) * v_fill.a;
     }
@@ -144,6 +145,8 @@ struct Glyph {
 
 struct Image {
     texture: glow::Texture,
+    /// Whether it has smaller copies of itself, for drawing it much smaller than it is.
+    mipmaps: bool,
     owner: Weak<TextureData>,
 }
 
@@ -390,11 +393,16 @@ impl GlRenderer {
                     q.params[0] = width * s;
                     self.quads.push(q);
                 }
-                Shape::Image { rect, texture, uv, alpha } => {
+                Shape::Image { rect, texture, uv, radii, alpha } => {
                     self.upload(texture);
+                    let (size, seen) = (rect.size() * s, texture.size());
+                    if size.x < uv.w * seen.x * 0.5 || size.y < uv.h * seen.y * 0.5 {
+                        self.add_mipmaps(texture);
+                    }
                     self.use_texture(&mut batches, texture.0.id);
                     let mut q = quad(Kind::Image, *rect, Color::WHITE.fade(*alpha));
                     q.aux = [uv.x, uv.y, uv.right(), uv.bottom()];
+                    q.radii = radii.map(|r| r * s);
                     self.quads.push(q);
                 }
                 Shape::View { rect, surface, alpha, .. } => {
@@ -559,7 +567,20 @@ impl GlRenderer {
         if !self.images.contains_key(&d.id) {
             let filter = if d.pixelated { glow::NEAREST } else { glow::LINEAR };
             if let Ok(texture) = unsafe { new_texture(&self.gl, d.width, d.height, Some(&d.rgba), filter) } {
-                self.images.insert(d.id, Image { texture, owner: std::rc::Rc::downgrade(d) });
+                self.images.insert(d.id, Image { texture, mipmaps: false, owner: std::rc::Rc::downgrade(d) });
+            }
+        }
+    }
+
+    fn add_mipmaps(&mut self, t: &Texture) {
+        if let Some(i) = self.images.get_mut(&t.0.id).filter(|i| !i.mipmaps && !t.0.pixelated) {
+            i.mipmaps = true;
+            unsafe {
+                self.gl.active_texture(glow::TEXTURE0);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(i.texture));
+                self.gl.generate_mipmap(glow::TEXTURE_2D);
+                let filter = glow::LINEAR_MIPMAP_LINEAR as i32;
+                self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter);
             }
         }
     }

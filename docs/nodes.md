@@ -83,7 +83,9 @@ Signals are sent when the **user** does something. Calling `set_...` never sends
 | ItemList | `ITEM_SELECTED` | `usize` | Another row is selected |
 | ItemList | `ITEM_ACTIVATED` | `usize` | Double click or Enter |
 | PopupMenu | `ITEM_SELECTED` | `usize` | A row is picked |
-| GlView | `FAILED` | `String` | The content could not be set up. The one signal the user has no part in |
+| GlView | `FAILED` | `String` | The content could not be set up. The user has no part in this one, nor in the next two |
+| TextureRect | `LOADED` | `Vec2` | The picture from its `source` is there |
+| TextureRect | `LOAD_FAILED` | `String` | It could not be loaded |
 | HSplitContainer, VSplitContainer | `DRAGGED` | `f32` | Each move of the handle |
 | TabContainer | `TAB_CHANGED` | `usize` | Another tab is opened |
 
@@ -538,10 +540,13 @@ Shows a picture.
 | Setting | Type | Default |
 | --- | --- | --- |
 | `texture` | optional `Texture` | `None` |
+| `source` | optional `ImageSource`, takes the place of `texture` | `None` |
 | `fit` | `ImageFit` | `ImageFit::Cover` |
+| `radius` | `f32`, how round the corners are | `0.0` |
 
-- **Create:** `TextureRect::new(texture)`
-- **Load a picture:** `Texture::load(path)`, `Texture::from_png(bytes)` or `Texture::from_rgba(width, height, bytes)`. Files must be PNG. Add `.pixelated()` to keep pixel art sharp.
+- **Create:** `TextureRect::new(texture)`, or `TextureRect::from_source(source)` to load in the background.
+- **Make a texture:** `Texture::load(path)`, `Texture::from_png(bytes)` or `Texture::from_rgba(width, height, bytes)`. Files can be PNG, JPEG or WebP. Add `.pixelated()` to keep pixel art sharp.
+- **Signals:** `LOADED` with the size in the file, and `LOAD_FAILED` with the reason. Only a `source` sends them.
 
 | `ImageFit` | Result |
 | --- | --- |
@@ -560,6 +565,30 @@ fn build(ui: &mut Ui, parent: NodeId) -> pleach::Result {
     Ok(())
 }
 ```
+
+`Texture::load` holds up the window until it is done, which is fine for a few small files. For covers, photos and anything in a long list, give the node an `ImageSource`:
+
+| Source | The file comes from |
+| --- | --- |
+| `ImageSource::file(path)` | A file |
+| `ImageSource::bytes(key, data)` | Memory |
+| `ImageSource::read(key, code)` | Your own code, which runs on another thread |
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let cover = ImageSource::file("cover.jpg");
+    let art = ui.add(parent, TextureRect::from_source(cover.clone()).radius(8.0).min_size((160.0, 160.0)));
+    ui.connect(art, TextureRect::LOAD_FAILED, |_, why| println!("No cover: {why}"));
+    let again = ui.add(parent, Button::new("It has changed"));
+    ui.connect(again, Button::PRESSED, move |ui, _| ui.forget_image(&cover));
+}
+```
+
+The picture is loaded when the node is first seen, shrunk to about the size it is shown at, and faded in. What is on screen comes first, and what has been scrolled away in the meantime is skipped. Sources with the same path or key share one picture, which is there at once the next time. Pictures that nothing shows stay in memory up to 64 MB, or what `ui.set_image_memory(bytes)` says.
+
+For your own drawing, `ui.load_texture(&source, max_size, |ui, result| ...)` loads a `Texture` in the background.
 
 ### GlView
 
