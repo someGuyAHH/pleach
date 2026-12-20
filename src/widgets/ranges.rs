@@ -189,21 +189,22 @@ impl<const V: bool> Widget for Slider<V> {
     }
 
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
-        let (r, t, st) = (cx.rect(), cx.theme(), cx.state());
+        let (r, st) = (cx.rect(), cx.state());
+        let groove = cx.style(Part::Groove, st);
         let thumb = self.thumb(r).snapped(cx.ui.scale());
         let track = r.centered(if V { vec2(6.0, r.h) } else { vec2(r.w, 6.0) }).snapped(cx.ui.scale());
-        let (round, c) = ([t.radius.min(3.0); 4], thumb.center());
+        let (round, c) = (groove.radius, thumb.center());
         let done =
             if V { Rect::new(track.x, c.y, track.w, track.bottom() - c.y) } else { Rect { w: c.x - track.x, ..track } };
-        p.rounded(track, round, t.palette.line, Color::TRANSPARENT, 0.0);
+        p.style(track, &groove);
         if let Some((from, to)) = self.secondary.filter(|(from, to)| from < to) {
             let (a, b) = (self.along(r, from), self.along(r, to));
             let part = if V { Rect { y: b, h: a - b, ..track } } else { Rect { x: a, w: b - a, ..track } }
                 .snapped(cx.ui.scale());
-            p.rounded(part, round, cx.style(Part::Progress, st).fill.fade(0.4), Color::TRANSPARENT, 0.0);
+            p.rounded(part, round.into(), cx.style(Part::Progress, st).fill.fade(0.4), Color::TRANSPARENT, 0.0);
         }
         let bar = cx.style(Part::Progress, st);
-        p.style(done, &Style { radius: t.radius.min(3.0).into(), ..bar });
+        p.style(done, &Style { radius: round, ..bar });
         let s = cx.style(Part::Thumb, State { pressed: self.grab.is_some(), ..st });
         let mut s = cx.smooth_style("thumb", s);
         s.radius = s.radius.at_most(7.0);

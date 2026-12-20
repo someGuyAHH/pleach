@@ -311,6 +311,16 @@ impl Color {
         Color { r: m(self.r, o.r), g: m(self.g, o.g), b: m(self.b, o.b), a: m(self.a, o.a) }
     }
 
+    /// This colour on top of `o`, as one colour.
+    pub(crate) fn over(self, o: Color) -> Self {
+        let (top, under) = (self.a as f32 / 255.0, o.a as f32 / 255.0);
+        let all = top + under * (1.0 - top);
+        if all == 0.0 {
+            return Color::TRANSPARENT;
+        }
+        Color { a: (all * 255.0).round() as u8, ..Color { a: 255, ..o }.mix(Color { a: 255, ..self }, top / all) }
+    }
+
     /// Relative luminance as defined by WCAG.
     pub fn luminance(self) -> f32 {
         let c = |v: u8| {

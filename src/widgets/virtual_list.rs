@@ -686,20 +686,12 @@ impl Widget for VirtualList {
         if is_popup(cx) {
             p.style(cx.rect(), &cx.style(Part::Popup, State::default()));
         }
-        let accent = cx.theme().palette.accent;
-        let hover = cx.style(Part::Item, State { hovered: true, ..State::default() });
         let hot = cx.ui.pointer_inside(cx.id()).filter(|_| !cx.ui.is_dragging() && cx.ui.is_enabled(cx.id()));
         self.hot = hot.and_then(|pos| self.row_at(pos)).filter(|i| !self.is_fixed(*i));
         p.push_clip(self.view);
         for i in self.in_sight() {
-            let r = self.row_rect(i).snapped(cx.ui.scale());
-            if self.selected.contains(&i) {
-                p.rounded(r, hover.radius.into(), accent.fade(0.2), Color::TRANSPARENT, 0.0);
-                p.fill(Rect { w: 3.0, ..r }, accent);
-            }
-            if self.hot == Some(i) {
-                p.style(r, &hover);
-            }
+            let st = State { on: self.selected.contains(&i), hovered: self.hot == Some(i), ..State::default() };
+            p.style(self.row_rect(i).snapped(cx.ui.scale()), &cx.style(Part::Row, st));
         }
         p.pop_clip();
     }
@@ -710,14 +702,14 @@ impl Widget for VirtualList {
         p.push_clip(self.view);
         if let Some(i) = self.current.filter(|_| cx.has_focus() && cx.ui.keyboard_focus()) {
             let r = self.row_rect(i).snapped(cx.ui.scale());
-            let radius = cx.style(Part::Item, State::default()).radius;
+            let radius = cx.style(Part::Row, State::default()).radius;
             p.rounded(r, radius.into(), Color::TRANSPARENT, accent, 2.0);
         }
         p.pop_clip();
         let place = cx.ui.drop_place(cx.id());
         if let Some(Place::Row(i)) = place {
             let r = self.row_rect(i).snapped(cx.ui.scale());
-            let radius = cx.style(Part::Item, State::default()).radius;
+            let radius = cx.style(Part::Row, State::default()).radius;
             p.clipped(self.view, |p| p.rounded(r, radius.into(), accent.fade(0.2), accent, 2.0));
         }
         if let Some(Place::Gap(gap)) = place {

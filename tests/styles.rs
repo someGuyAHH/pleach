@@ -143,3 +143,56 @@ fn gradients_and_shadows_change_over_smoothly() {
     t.advance(Duration::from_millis(200));
     assert_eq!(lower(&mut t), Some(0));
 }
+
+/// What fills the boxes of a window with one widget in it.
+fn fills(theme: Theme, w: impl IntoNode) -> Vec<Color> {
+    let mut t = Harness::new(200.0, 100.0);
+    t.ui.set_theme(theme);
+    let root = t.ui.root();
+    t.ui.add(root, w);
+    boxes(&mut t).into_iter().filter_map(|s| if let Shape::Box { fill, .. } = s { Some(fill) } else { None }).collect()
+}
+
+const PINK: Color = Color::hex(0xff00aa);
+const GREEN: Color = Color::hex(0x00ff55);
+
+#[test]
+fn a_theme_can_change_every_widget_of_a_kind() {
+    let theme = Theme::petrol().part(Part::Button, |theme, state, s| {
+        assert_eq!(s.fill == theme.palette.raised, !state.hovered && !state.pressed, "starts from the base");
+        s.radius = 9.0.into();
+        if state.hovered {
+            s.fill = PINK;
+        }
+    });
+    let plain = theme.style(Part::Button, "", State::default());
+    assert_eq!((plain.radius, plain.fill), (9.0.into(), theme.palette.raised));
+    assert_eq!(theme.style(Part::Button, "", State { hovered: true, ..State::default() }).fill, PINK);
+    assert_eq!(theme.style(Part::Panel, "", State::default()).radius, 5.0.into());
+}
+
+#[test]
+fn later_changes_win_and_variations_come_last() {
+    let theme = Theme::ledger()
+        .part(Part::Button, |_, _, s| (s.fill, s.gradient, s.font_size) = (PINK, Some(GREEN), 20.0))
+        .part(Part::Button, |_, _, s| s.font_size += 1.0)
+        .variation("own", |_, _, _, s| s.font_size *= 2.0);
+    assert_eq!(theme.style(Part::Button, "", State::default()).font_size, 21.0);
+    assert_eq!(theme.style(Part::Button, "own", State::default()).font_size, 42.0);
+    let primary = theme.style(Part::Button, "primary", State::default());
+    assert_eq!((primary.fill, primary.gradient), (theme.palette.accent, None), "a plain accent");
+    assert_eq!(theme.style(Part::Button, "flat", State::default()).gradient, None);
+}
+
+#[test]
+fn sliders_and_lists_take_part() {
+    let theme = Theme::ledger().part(Part::Groove, |_, _, s| s.fill = PINK).part(Part::Row, |_, st, s| {
+        if st.on {
+            s.fill = GREEN;
+        }
+    });
+    assert!(fills(theme.clone(), HSlider::new(0.0, 1.0, 0.5)).contains(&PINK));
+    let mut list = VirtualList::new(20.0, |_, _| Control).count(3);
+    list.set_selected([1]);
+    assert!(fills(theme, list).contains(&GREEN));
+}

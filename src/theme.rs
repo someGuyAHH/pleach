@@ -86,13 +86,17 @@ pub enum Part {
     Panel,
     Popup,
     Tooltip,
-    /// A row in a list or menu.
+    /// A row in an [`ItemList`](crate::ItemList) or a menu.
     Item,
+    /// What a [`VirtualList`](crate::VirtualList) draws behind a row.
+    Row,
     Label,
     /// The box of a check box or the body of a switch.
     Check,
-    /// The empty part of a slider or progress bar.
+    /// The empty part of a progress bar.
     Track,
+    /// The empty part of a slider.
+    Groove,
     /// The filled part of a slider or progress bar.
     Progress,
     /// Slider handles.
@@ -183,6 +187,7 @@ impl StyleOverride {
     }
 }
 
+type PartFn = Rc<dyn Fn(&Theme, State, &mut Style)>;
 type VariationFn = Rc<dyn Fn(&Theme, Part, State, &mut Style)>;
 
 /// The look of an application. Start from a preset and change what you need:
@@ -218,6 +223,7 @@ pub struct Theme {
     pub transition: Duration,
     /// The colours in use. Resolved when the theme is installed.
     pub palette: Palette,
+    parts: Vec<(Part, PartFn)>,
     variations: HashMap<String, VariationFn>,
 }
 
@@ -254,6 +260,7 @@ impl Theme {
             buttons: ButtonStyle::Outlined,
             transition: Duration::from_millis(120),
             palette: Palette::derive(light, accent, false),
+            parts: Vec::new(),
             variations: HashMap::new(),
         }
     }
@@ -347,6 +354,23 @@ impl Theme {
         self
     }
 
+    /// Changes every widget of a kind. The style starts as the theme has it, so set only what should
+    /// differ, for each state if you like. Built-in and own variations come on top of it.
+    ///
+    /// ```
+    /// # use pleach::prelude::*;
+    /// let theme = Theme::petrol().part(Part::Button, |theme, state, style| {
+    ///     style.radius = 8.0.into();
+    ///     if state.hovered {
+    ///         style.border = theme.palette.accent;
+    ///     }
+    /// });
+    /// ```
+    pub fn part(mut self, part: Part, f: impl Fn(&Theme, State, &mut Style) + 'static) -> Self {
+        self.parts.push((part, Rc::new(f)));
+        self
+    }
+
     /// Adds or extends a named variation. A node opts in by setting its `variation` to `name`.
     /// `primary`, `flat`, `heading` and `muted` are built in.
     pub fn variation(mut self, name: &str, f: impl Fn(&Theme, Part, State, &mut Style) + 'static) -> Self {
@@ -426,6 +450,17 @@ impl Theme {
                     s.fill = p.ink.fade(0.09);
                 }
             }
+            Part::Row => {
+                s.radius = s.radius.inside(2.0);
+                if st.on {
+                    (s.fill, s.border) = (p.accent.fade(0.2), p.accent);
+                    s.border_width.left = 3.0;
+                    (s.radius.top_left, s.radius.bottom_left) = (0.0, 0.0);
+                }
+                if st.hovered {
+                    s.fill = p.ink.fade(0.09).over(s.fill);
+                }
+            }
             Part::Label => {}
             Part::Check => {
                 (s.fill, s.border, s.border_width) = (p.field, p.edge, outline);
@@ -436,6 +471,7 @@ impl Theme {
                 }
             }
             Part::Track => (s.fill, s.border, s.border_width) = (p.field, p.edge, outline),
+            Part::Groove => (s.fill, s.radius) = (p.line, s.radius.at_most(3.0)),
             Part::Progress => s.fill = p.accent,
             Part::Thumb => {
                 (s.fill, s.border, s.border_width) = (p.raised, p.accent, Sides::all(2.0));
@@ -459,6 +495,12 @@ impl Theme {
                     s.border = p.accent;
                 }
             }
+        }
+        for (_, f) in self.parts.iter().filter(|(p, _)| *p == part) {
+            f(self, st, &mut s);
+        }
+        if part == Part::Button && matches!(variation, "primary" | "flat") {
+            s.gradient = None;
         }
         match (variation, part) {
             ("primary", Part::Button) => {

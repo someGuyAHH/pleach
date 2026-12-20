@@ -216,6 +216,12 @@ let theme = Theme::ledger()
     .mode(ColorMode::Dark)
     .corner_radius(4.0)
     .font("Noto Sans", 15.0)
+    .part(Part::Button, |theme, state, style| {
+        style.padding = Sides::xy(18.0, 0.0);
+        if state.hovered {
+            style.border = theme.palette.accent;
+        }
+    })
     .variation("danger", |theme, part, _, style| {
         if part == Part::Button {
             style.text = theme.palette.accent;
@@ -223,7 +229,9 @@ let theme = Theme::ledger()
     });
 ```
 
-Pass it to `App::theme`, or to `ui.set_theme` while running. `ui.set_theme_for` covers one part of the tree. A node picks a variation by name with `variation`: `primary` and `flat` for buttons, and `heading` and `muted` for labels, are built in. For a one-off change, set `style` on the node.
+`part` changes every widget of a kind, in any state. What you leave alone stays as the theme has it. `variation` gives a look a name.
+
+Pass the theme to `App::theme`, or to `ui.set_theme` while running. `ui.set_theme_for` covers one part of the tree. A node picks a variation by name with `variation`: `primary` and `flat` for buttons, and `heading` and `muted` for labels, are built in. For a one-off change, set `style` on the node.
 
 A style has a fill, which can change into a second colour towards the bottom (`gradient`), a border, round corners, padding and a shadow. Corners and sides can all be the same or differ:
 
