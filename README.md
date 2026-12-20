@@ -147,7 +147,7 @@ A new tween starts from where the last one got to. For anything else that moves,
 
 Hovering, pressing and switching change over the theme's `transition`, which is 120 milliseconds. A widget of your own can do the same with `cx.smooth` and `cx.smooth_style`.
 
-Frames are only drawn while something moves. If the desktop is set to show no animations, everything jumps to its end. `ui.set_motion` changes that.
+Frames are only drawn while something moves, and never while the window is minimised. `ui.on_minimized(|ui, minimized| ...)` tells when that changes, so you can stop other work nobody sees. If the desktop is set to show no animations, everything jumps to its end. `ui.set_motion` changes that.
 
 ## Other threads
 
@@ -172,7 +172,7 @@ fn build(ui: &mut Ui) {
 
 ## The window
 
-`ui.set_fullscreen(true)` covers the screen and `ui.is_fullscreen()` tells whether it does. `ui.hide_pointer()` hides the pointer until it moves or a button is pressed, and `ui.hide_pointer_after(Duration::from_secs(2))` does so whenever it has been still for that long. `ui.set_title` and `ui.quit` do what they say.
+`ui.set_fullscreen(true)` covers the screen and `ui.is_fullscreen()` tells whether it does. `ui.hide_pointer()` hides the pointer until it moves or a button is pressed, and `ui.hide_pointer_after(Duration::from_secs(2))` does so whenever it has been still for that long. `ui.raise()` brings the window to the front. `ui.set_title` and `ui.quit` do what they say.
 
 To save something before the window closes, or to ask first, use the hook:
 
@@ -313,6 +313,7 @@ assert!(t.ui[check].get_on());
 ## Limits
 
 - Tested on Linux, with X11 and Wayland. It compiles for Windows and macOS, but has not been run there.
+- `ui.is_minimized` does not work on Wayland, which does not tell. On X11 it can be a quarter of a second late.
 - On X11, `ui.is_fullscreen` does not notice when the desktop itself changes it, for example through a window menu.
 - A `GlView` is always opaque, and cannot get at the native display, which some kinds of hardware video decoding need.
 - One window per application. Menus and tooltips are drawn inside it, so they cannot reach past its edge.

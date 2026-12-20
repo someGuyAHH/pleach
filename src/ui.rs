@@ -79,6 +79,7 @@ struct Popup {
 type CloseFn = Box<dyn FnMut(&mut Ui) -> bool>;
 
 /// Returns whether the timer goes on.
+type MinimizedFn = Box<dyn FnMut(&mut Ui, bool)>;
 type ShortcutFn = Box<dyn FnMut(&mut Ui)>;
 type TimerFn = Box<dyn FnMut(&mut Ui) -> bool>;
 
@@ -105,6 +106,8 @@ pub enum Input {
     PointerLeft,
     Pressed(MouseButton),
     Released(MouseButton),
+    /// Whether the window is minimised.
+    Minimized(bool),
     /// How far, in logical pixels. Positive `y` moves towards the end.
     Scrolled(Vec2),
     Mods(Mods),
@@ -198,6 +201,10 @@ pub struct Ui {
     tweens: Vec<Running>,
     on_frame: Vec<OnFrame>,
     motion: bool,
+    minimized: bool,
+    on_minimized: Option<MinimizedFn>,
+    /// Whether the window should come to the front.
+    pub(crate) raise: bool,
     /// Counts calls of [`Ui::paint`].
     frame: u64,
     /// Whether a widget was drawn on its way to another state in the last frame.
@@ -270,6 +277,9 @@ impl Ui {
             tweens: Vec::new(),
             on_frame: Vec::new(),
             motion: true,
+            minimized: false,
+            on_minimized: None,
+            raise: false,
             frame: 0,
             smoothing: false,
             shortcuts: Vec::new(),
@@ -713,6 +723,38 @@ impl Ui {
         self.quit = true;
     }
 
+    /// Whether the window is minimised. Nothing is drawn then, so tweens jump to their end and
+    /// [`Ui::on_frame`] pauses. Timers go on.
+    ///
+    /// Not known on Wayland, where this stays `false`.
+    pub fn is_minimized(&self) -> bool {
+        self.minimized
+    }
+
+    /// Runs `f` when the window has been minimised (`true`) or is back (`false`), for example to
+    /// stop work that nobody can see. Replaces an earlier handler.
+    pub fn on_minimized(&mut self, f: impl FnMut(&mut Ui, bool) + 'static) {
+        self.on_minimized = Some(Box::new(f));
+    }
+
+    fn minimize(&mut self, minimized: bool) {
+        if std::mem::replace(&mut self.minimized, minimized) == minimized {
+            return;
+        }
+        self.on_frame.iter_mut().for_each(|f| f.last = None);
+        self.finish_all();
+        if let Some(mut f) = self.on_minimized.take() {
+            f(self, minimized);
+            self.on_minimized.get_or_insert(f);
+        }
+    }
+
+    /// Brings the window to the front and gives it focus, also when it is minimised. Some desktops
+    /// only let it ask for attention.
+    pub fn raise(&mut self) {
+        self.raise = true;
+    }
+
     /// Runs `f` when the window is about to close, for example to save settings. Return `false` to
     /// keep it open when the user closes it. Replaces an earlier hook.
     ///
@@ -981,6 +1023,7 @@ impl Ui {
                     self.bubble(target, &Event::Wheel { delta, mods: self.mods });
                 }
             }
+            Input::Minimized(m) => self.minimize(m),
             Input::Mods(m) => self.mods = m,
             Input::Key(k) => self.key(k),
             Input::Text(t) => {
@@ -1534,7 +1577,7 @@ impl Ui {
         }
         self.tweens.retain(|t| t.node != id);
         let t = Running { node: id, from: self.look(id), start: None, tween };
-        if self.motion {
+        if self.motion && !self.minimized {
             self.tweens.push(t);
         } else {
             self.finish(t);
@@ -1561,9 +1604,13 @@ impl Ui {
     pub fn set_motion(&mut self, on: bool) {
         self.motion = on;
         if !on {
-            std::mem::take(&mut self.tweens).into_iter().for_each(|t| self.finish(t));
-            self.request_redraw();
+            self.finish_all();
         }
+    }
+
+    fn finish_all(&mut self) {
+        std::mem::take(&mut self.tweens).into_iter().for_each(|t| self.finish(t));
+        self.request_redraw();
     }
 
     pub fn motion(&self) -> bool {
@@ -1572,7 +1619,7 @@ impl Ui {
 
     /// Whether the next frame will differ from this one without anything else happening.
     pub(crate) fn is_moving(&self) -> bool {
-        !self.tweens.is_empty() || !self.on_frame.is_empty() || self.smoothing
+        !self.minimized && (!self.tweens.is_empty() || !self.on_frame.is_empty() || self.smoothing)
     }
 
     /// See [`Cx::smooth`].
@@ -1633,9 +1680,9 @@ impl Ui {
 
     // ---- Painting ----
 
-    /// Whether anything changed since the last [`Ui::paint`].
+    /// Whether anything changed since the last [`Ui::paint`]. Never while the window is minimised.
     pub fn needs_redraw(&self) -> bool {
-        self.needs_redraw || self.needs_layout
+        !self.minimized && (self.needs_redraw || self.needs_layout)
     }
 
     /// Asks a [`GlView`] for a new frame. This draws the window again without a new layout, so it

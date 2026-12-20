@@ -32,6 +32,9 @@ use crate::{
     widget::{Cursor, Key, KeyPress, Mods, MouseButton},
 };
 
+/// How often to check whether the window is minimised, as X11 sends no event for it.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
 /// How far one notch of a mouse wheel scrolls.
 const WHEEL_STEP: f32 = 48.0;
 
@@ -102,6 +105,8 @@ impl App {
             fullscreen: Follow::default(),
             last_frame: None,
             next_frame: None,
+            look_again: None,
+            looked: None,
         };
         event_loop.run_app(&mut runner)?;
         runner.error.map_or(Ok(()), Err)
@@ -164,6 +169,9 @@ struct Runner {
     last_frame: Option<Instant>,
     /// When to draw again, if something moves and it is too early now.
     next_frame: Option<Instant>,
+    /// When to check once more whether the window is minimised.
+    look_again: Option<Instant>,
+    looked: Option<Instant>,
 }
 
 /// Keeps a setting in step with the window when either side can change it, and the window may take
@@ -243,12 +251,31 @@ impl Runner {
         }
     }
 
+    /// Finds out whether the window is minimised. Asking takes a moment, so this only does it after
+    /// events that hint at it and, every now and then, while there is something to draw.
+    fn check_minimized(&mut self) {
+        let now = Instant::now();
+        let due = self.look_again.is_some_and(|at| at <= now);
+        let idle = !self.ui.needs_redraw() && !self.ui.is_minimized();
+        if !due && (idle || self.looked.is_some_and(|last| now - last < LOOK_EVERY)) {
+            return;
+        }
+        if due {
+            self.look_again = None;
+        }
+        self.looked = Some(now);
+        if let Some(s) = &self.screen {
+            self.ui.input(Input::Minimized(s.window.is_minimized() == Some(true)));
+        }
+    }
+
     /// Carries changes made by the interface over to the window.
     fn sync(&mut self, event_loop: &ActiveEventLoop) {
         if self.ui.quit {
             self.ui.request_close();
             return event_loop.exit();
         }
+        self.check_minimized();
         let min = self.window_min();
         if min != self.min {
             self.min = min;
@@ -258,6 +285,10 @@ impl Runner {
         s.renderer.clean_up_views();
         if let Some(t) = self.ui.title.take() {
             s.window.set_title(&t);
+        }
+        if std::mem::take(&mut self.ui.raise) && !raise_on_x11(&s.window) {
+            s.window.set_minimized(false);
+            s.window.focus_window();
         }
         let actual = s.window.fullscreen().is_some();
         let (fullscreen, tell) = self.fullscreen.step(self.ui.fullscreen, actual);
@@ -344,6 +375,11 @@ impl ApplicationHandler for Runner {
                 return;
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resized(),
+            WindowEvent::Focused(_) | WindowEvent::Occluded(_) => {
+                // The state of the window may follow a moment after the event.
+                self.looked = None;
+                self.look_again = Some(Instant::now() + LOOK_EVERY);
+            }
             WindowEvent::ThemeChanged(t) => self.ui.set_system_dark(t == winit::window::Theme::Dark),
             WindowEvent::CursorMoved { position, .. } => {
                 self.ui.input(Input::PointerMoved(vec2(position.x as f32 / scale, position.y as f32 / scale)));
@@ -381,7 +417,7 @@ impl ApplicationHandler for Runner {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.ui.tick(Instant::now());
         self.sync(event_loop);
-        let next = self.ui.next_tick().into_iter().chain(self.next_frame).min();
+        let next = self.ui.next_tick().into_iter().chain(self.next_frame).chain(self.look_again).min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
@@ -389,6 +425,39 @@ impl ApplicationHandler for Runner {
         self.ui.inbox.close();
         self.screen = None;
     }
+}
+
+/// Asks an X11 window manager to activate the window because the user wants it, as a taskbar would.
+/// What winit sends instead carries no time, and KWin then leaves other windows in front. Returns
+/// `false` if this is not X11 or did not work.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn raise_on_x11(window: &Window) -> bool {
+    use winit::raw_window_handle::RawWindowHandle;
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask},
+    };
+    let id = match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Xlib(h)) => h.window as u32,
+        Ok(RawWindowHandle::Xcb(h)) => h.window.get(),
+        _ => return false,
+    };
+    let send = || -> crate::Result {
+        let (x, screen) = x11rb::connect(None)?;
+        let root = x.setup().roots[screen].root;
+        let kind = x.intern_atom(false, b"_NET_ACTIVE_WINDOW")?.reply()?.atom;
+        // 2 stands for a direct request by the user.
+        let message = ClientMessageEvent::new(32, id, kind, [2, 0, 0, 0, 0]);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        x.send_event(false, root, mask, message)?.check()?;
+        Ok(())
+    };
+    send().is_ok()
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn raise_on_x11(_: &Window) -> bool {
+    false
 }
 
 /// Three quarters of the time the screen shows a frame, which leaves room for frames that start late.

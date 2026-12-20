@@ -178,3 +178,56 @@ fn waiting_for_the_pointer_needs_one_timer_and_then_none() {
     assert!(t.ui.is_pointer_hidden());
     assert_eq!(t.ui.next_tick(), None);
 }
+
+#[test]
+fn a_minimised_window_is_told_about_and_not_drawn() {
+    let mut t = window();
+    t.ui.insert_state(Vec::<bool>::new());
+    let root = t.ui.root();
+    let label = t.ui.add(root, Label::new(""));
+    t.ui.on_minimized(|ui, minimized| ui.state_mut::<Vec<bool>>().push(minimized));
+    t.ui.paint();
+    for _ in 0..2 {
+        t.ui.input(Input::Minimized(true));
+    }
+    assert!(t.ui.is_minimized());
+    t.ui[label].set_text("changed");
+    assert!(!t.ui.needs_redraw());
+    t.ui.input(Input::Minimized(false));
+    assert!(!t.ui.is_minimized() && t.ui.needs_redraw());
+    assert_eq!(t.ui.state::<Vec<bool>>(), &[true, false]);
+}
+
+#[test]
+fn animations_do_not_wait_for_a_minimised_window() {
+    let mut t = window();
+    t.ui.set_motion(true);
+    t.ui.insert_state(Vec::<&'static str>::new());
+    let root = t.ui.root();
+    let button = t.ui.add(root, Button::new(""));
+    let gone = Look { opacity: 0.0, ..Look::default() };
+    let say = |what| move |ui: &mut Ui| ui.state_mut::<Vec<&'static str>>().push(what);
+    t.ui.tween(button, Tween::new(gone, Duration::from_secs(1)).then(say("before")));
+    t.ui.input(Input::Minimized(true));
+    t.ui.tween(button, Tween::new(Look::default(), Duration::from_secs(1)).then(say("during")));
+    t.advance(Duration::from_millis(10));
+    assert_eq!(t.ui.state::<Vec<&'static str>>(), &["before", "during"]);
+    assert_eq!(t.ui.look(button), Look::default());
+    assert!(t.ui.motion(), "the setting itself stays");
+}
+
+#[test]
+fn the_frame_clock_stands_still_while_minimised() {
+    let mut t = window();
+    t.ui.insert_state(Vec::<Duration>::new());
+    t.ui.on_frame(|ui, passed| {
+        ui.state_mut::<Vec<Duration>>().push(passed);
+        true
+    });
+    t.ui.paint();
+    t.ui.input(Input::Minimized(true));
+    t.advance(Duration::from_secs(1));
+    t.ui.input(Input::Minimized(false));
+    t.ui.paint();
+    assert_eq!(t.ui.state::<Vec<Duration>>(), &[Duration::ZERO; 2], "the time away is not counted");
+}

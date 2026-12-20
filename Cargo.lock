@@ -1372,6 +1372,7 @@ dependencies = [
  "slotmap",
  "unicode-segmentation",
  "winit",
+ "x11rb",
 ]
 
 [[package]]
