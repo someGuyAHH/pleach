@@ -63,10 +63,10 @@ fn slide_to_end(t: &mut Harness, p: NodeId, name: &str) {
 fn every_node_in_the_library_has_a_page() {
     let exports = include_str!("../src/widgets/mod.rs");
     let exports = exports.lines().skip_while(|l| !l.starts_with("pub use")).take_while(|l| !l.is_empty());
-    let exports = exports.collect::<String>();
+    let exports = exports.filter(|l| !l.starts_with("pub(crate)")).collect::<String>();
     // Shared types behind the H and V versions, a setting, and what some signals carry.
     let not_nodes = ["BoxContainer", "SplitContainer", "Separator", "Slider", "ImageFit"];
-    let not_nodes = [&not_nodes[..], &["Row", "RowMenu", "RowsDropped", "RowsMoved"]].concat();
+    let not_nodes = [&not_nodes[..], &["Dragged", "DroppedOnto", "RowMenu", "RowsDropped", "RowsMoved"]].concat();
     let nodes: Vec<_> = exports
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.starts_with(char::is_uppercase) && !not_nodes.contains(w))
@@ -441,6 +441,25 @@ fn gl_view_asks_for_frames_until_the_speed_is_zero() {
     t.ui.paint();
     t.advance(Duration::from_millis(100));
     assert!(!t.ui.needs_redraw());
+}
+
+#[test]
+fn virtual_list_fills_playlists() {
+    let (mut t, p) = page("VirtualList");
+    t.ui.layout();
+    let [library, playlists] = ["Library", "Playlists"].map(|n| {
+        let panel = t.ui.find(p, n).unwrap();
+        t.ui.cast::<VirtualList>(t.ui.children(panel)[0]).unwrap()
+    });
+    let playing = t.ui.find(p, "Playing").unwrap();
+    let (from, card) = (t.rect(library).pos() + vec2(80.0, 72.0), t.rect(playing).center());
+    let to = t.rect(playlists).pos() + vec2(60.0, 54.0);
+    t.ui[library].set_selected([1, 2]);
+    t.drag(from, to);
+    t.drag(card, to);
+    t.ui.layout();
+    let songs: Vec<_> = t.ui.children(playlists).iter().map(|r| text(&t, *r, "Songs")).collect();
+    assert_eq!(songs, ["12", "51", "7"]);
 }
 
 #[test]

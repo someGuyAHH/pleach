@@ -31,7 +31,7 @@ pub const PAGES: [Page; 32] = [
     Page { name: "HSlider", build: inputs::h_slider, about: "Two sliders that move each other. Setting a value from code sends no signal, so they never loop. Drag the third one while it plays: it waits for you." },
     Page { name: "VSlider", build: inputs::v_slider, about: "An equaliser. Pick a preset, or move the bands together." },
     Page { name: "ItemList", build: inputs::item_list, about: "A to-do list. Double-click a row or press Enter to mark it as done." },
-    Page { name: "VirtualList", build: inputs::virtual_list, about: "Ten thousand songs, of which only the ones in sight exist. Drag some to the queue, and change the order there with the mouse or Alt+Up and Alt+Down." },
+    Page { name: "VirtualList", build: inputs::virtual_list, about: "Ten thousand songs, of which only the ones in sight exist. Drag some to the queue or onto a playlist, and change the order of the queue with the mouse or Alt+Up and Alt+Down." },
     Page { name: "PopupMenu", build: inputs::popup_menu, about: "Every row opens its own menu, and the choice acts on that row. Removing one asks first, in a dialog." },
     Page { name: "Label", build: display::label, about: "Type the text and change how it is shown." },
     Page { name: "ProgressBar", build: display::progress_bar, about: "A pretend download, driven by a timer. Change its speed while it runs." },

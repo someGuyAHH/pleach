@@ -404,7 +404,7 @@ A list of any length whose rows you build yourself, from any nodes. Only the row
 | `accepts_rows` | `bool`, takes rows of other lists | `false` |
 
 - **Create:** `VirtualList::new(height, |ui, i| ...)`. Every row has that height, and the closure returns the node for row `i`.
-- **While building only:** `.on_built(|ui, row, i| ...)` runs with every new row, to connect the signals of what is in it (`set_on_built` does it later, if it needs the list's own handle). `.key(|ui, i| ...)` gives a `u64` that stays with a row wherever it goes. `.fixed(|ui, i| ...)` says which rows are headings. Those cannot be selected, dragged or activated.
+- **While building only:** `.on_built(|ui, row, i| ...)` runs with every new row, to connect the signals of what is in it (`set_on_built` does it later, if it needs the list's own handle). `.key(|ui, i| ...)` gives a `u64` that stays with a row wherever it goes. `.fixed(|ui, i| ...)` says which rows are headings. Those cannot be selected, dragged or activated. `.accepts_onto(|ui, i| ...)` says which rows take what is dropped onto them. `.drag_label(|ui, rows| ...)` gives a text that follows the pointer while rows are dragged (`set_drag_label` does it later).
 - **Your data has changed:** call `set_count(n)` if there are more or fewer rows, `refresh()` if not, and `refresh_row(i)` for a single one.
 - **Read and change:** `get_selected()`, `set_selected([1, 2])`, `is_selected(i)`, `get_current()` and `scroll_to_row(i)`.
 - **Mouse:** click, Ctrl+click and Shift+click select. A click below the rows selects nothing.
@@ -417,6 +417,7 @@ A list of any length whose rows you build yourself, from any nodes. Only the row
 | `MENU_REQUESTED` | `RowMenu { row, pos }` | Right click, the menu key or Shift+F10 |
 | `ROWS_MOVED` | `RowsMoved { rows, to }` | The user moves rows within the list |
 | `ROWS_DROPPED` | `RowsDropped { from, rows, to }` | Rows of the list `from` are dropped here |
+| `DROPPED_ONTO` | `DroppedOnto { what, row }` | Something is dropped onto a row |
 
 ```rust
 use pleach::prelude::*;
@@ -451,6 +452,28 @@ The list never changes your data. `ROWS_MOVED` and `ROWS_DROPPED` only say what 
 A row is built when it comes into sight and removed when it leaves, so anything that should last belongs in your data. One that has focus, or that the mouse holds, stays. With a `key`, the selection and the scroll position follow their rows through a refresh. Without it they go by index.
 
 While rows are dragged, a line shows where they will land, the list scrolls near its edges, and Escape calls it off.
+
+#### Dropping onto rows
+
+With `accepts_onto`, things can be dropped onto a row instead of between two, such as songs onto a playlist. The row under the pointer lights up. It takes rows of other lists that are `draggable`, and any node you made draggable with `ui.set_draggable(node, label, value)`. The label is shown at the pointer, and the value arrives with the signal. `ui.clear_draggable(node)` ends it.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let names = ["Morning", "Long drives"];
+    let playlists = VirtualList::new(36.0, move |_, i| Label::new(names[i]));
+    let playlists = ui.add(parent, playlists.count(2).accepts_onto(|_, _| true));
+    let card = ui.add(parent, Label::new("Paper Harbour"));
+    ui.set_draggable(card, "Paper Harbour", 7_u64);
+    ui.connect(playlists, VirtualList::DROPPED_ONTO, |_, d| match &d.what {
+        Dragged::Rows { rows, .. } => println!("Songs {rows:?} to playlist {}", d.row),
+        Dragged::Node { .. } => println!("Song {:?} to playlist {}", d.what.value::<u64>(), d.row),
+    });
+}
+```
+
+A list can have this and `reorderable` at once, because its own rows never land on each other. If it also has `accepts_rows`, the middle of a row means onto it and the edges mean next to it. Buttons and sliders inside a draggable node keep their own use of the mouse.
 
 It draws no background, so put it in a [PanelContainer](#panelcontainer) if you want one. Labels that may be too long need `ellipsis`. It asks for three rows of height at most, so give it `v_expand` or a `min_size`.
 

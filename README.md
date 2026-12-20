@@ -322,7 +322,7 @@ assert!(t.ui[check].get_on());
 - On X11, `ui.is_fullscreen` does not notice when the desktop itself changes it, for example through a window menu.
 - A `GlView` is always opaque, and cannot get at the native display, which some kinds of hardware video decoding need.
 - All rows of a `VirtualList` have the same height. Past about 200,000 rows it no longer scrolls pixel by pixel.
-- Rows can be dragged between the rows of a list, but not onto one, and nothing but list rows can be dragged.
+- What is dragged can only be dropped on a `VirtualList`, and not in another window or application.
 - Pictures from an `ImageSource` are not animated, and there is no network code: download files yourself.
 - One window per application. Menus, dialogs and tooltips are drawn inside it, so they cannot reach past its edge.
 - No screen reader support or right-to-left editing.

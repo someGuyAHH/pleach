@@ -572,6 +572,8 @@ struct Music {
     queue: Vec<u64>,
     /// How many times something was queued, so that the same song can be in there twice.
     added: u64,
+    /// Names and how many songs are in them.
+    playlists: Vec<(&'static str, usize)>,
 }
 
 const LIBRARY_SIZE: u64 = 10_000;
@@ -608,7 +610,11 @@ fn song_row(n: u64, icon: Icon) -> Scene {
 }
 
 pub fn virtual_list(ui: &mut Ui, page: NodeId) {
-    ui.insert_state(Music { queue: (1..=4).map(|n| n * 1311 % LIBRARY_SIZE).collect(), added: 4 });
+    ui.insert_state(Music {
+        queue: (1..=4).map(|n| n * 1311 % LIBRARY_SIZE).collect(),
+        added: 4,
+        playlists: vec![("Morning", 12), ("Long drives", 48), ("For the rain", 7)],
+    });
     let s = ui.add(
         page,
         scene! {
@@ -624,10 +630,24 @@ pub fn virtual_list(ui: &mut Ui, page: NodeId) {
                     Label { text: "Queue", variation: "heading" }
                     PanelContainer { name: "Queue", v_expand: true, padding: 2.0 }
                 }
+                VBoxContainer {
+                    h_expand: true,
+                    Label { text: "Playlists", variation: "heading" }
+                    PanelContainer { name: "Playlists", v_expand: true, padding: 2.0 }
+                    PanelContainer {
+                        name: "Playing",
+                        VBoxContainer {
+                            gap: 0.0,
+                            Label { text: "Now playing", variation: "muted" }
+                            Label { text: song(0).0, ellipsis: true }
+                        }
+                    }
+                }
             }
         },
     );
-    let [left, right] = ["Library", "Queue"].map(|n| ui.find(s, n).expect("it was just built"));
+    let [left, right, side, playing] =
+        ["Library", "Queue", "Playlists", "Playing"].map(|n| ui.find(s, n).expect("it was just built"));
     // An entry of the queue is the song and, above that, a number of its own.
     let queued = |ui: &Ui, i: usize| ui.state::<Music>().queue[i];
     let queue = VirtualList::new(48.0, move |ui, i| song_row(queued(ui, i) % LIBRARY_SIZE, REMOVE)).key(queued);
@@ -657,9 +677,39 @@ pub fn virtual_list(ui: &mut Ui, page: NodeId) {
         let add = ui.get(row, "Do");
         on(ui, add, Button::PRESSED, move |ui, _| append(ui, i));
     });
-    let library = ui.add(left, library.count(LIBRARY_SIZE as usize).draggable(true));
+    let library = ui.add(
+        left,
+        library.count(LIBRARY_SIZE as usize).draggable(true).drag_label(|_, rows| match rows {
+            [one] => song(*one as u64).0,
+            more => format!("{} songs", more.len()),
+        }),
+    );
     on(ui, library, VirtualList::SELECTION_CHANGED, |_, _| {});
     on(ui, library, VirtualList::ROW_ACTIVATED, append);
+
+    // Songs go onto a playlist, from the library or from the panel below the list.
+    let playlists = VirtualList::new(36.0, |ui, i| {
+        let (name, songs) = ui.state::<Music>().playlists[i];
+        scene! {
+            MarginContainer {
+                margin: 8.0,
+                HBoxContainer {
+                    Label { text: name, ellipsis: true, h_expand: true }
+                    Label { name: "Songs", text: songs.to_string(), variation: "muted" }
+                }
+            }
+        }
+    });
+    let playlists = ui.add(side, playlists.count(3).accepts_onto(|_, _| true));
+    ui.set_draggable(playing, song(0).0, 0_u64);
+    on(ui, playlists, VirtualList::DROPPED_ONTO, move |ui, d| {
+        let songs = match &d.what {
+            Dragged::Rows { rows, .. } => rows.len(),
+            Dragged::Node { .. } => 1,
+        };
+        ui.state_mut::<Music>().playlists[d.row].1 += songs;
+        ui[playlists].refresh_row(d.row);
+    });
 
     ui[queue].set_on_built(move |ui, row, i| {
         let (entry, remove) = (queued(ui, i), ui.get(row, "Do"));

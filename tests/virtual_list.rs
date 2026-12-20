@@ -550,3 +550,172 @@ fn a_list_works_as_suggestions_under_a_field() {
     assert_eq!(log(&mut t), ["selected [1]", "dropped [1] at 0"]);
     assert!(t.ui.contains(found));
 }
+
+/// Songs on the left, and on the right five playlists that songs can be dropped onto. Not onto the
+/// first, which is a heading.
+fn playlists(list: VirtualList) -> (Harness, List, List) {
+    let list = list.fixed(|_, i| i == 0).accepts_onto(|_, i| i != 0);
+    let (mut t, a, b) = pair(5, list);
+    t.ui.connect(b, VirtualList::DROPPED_ONTO, |ui, d| {
+        let what = match &d.what {
+            Dragged::Rows { rows, .. } => format!("{rows:?}"),
+            Dragged::Node { .. } => d.what.value::<String>().unwrap().clone(),
+        };
+        say(ui, format!("{what} onto {}", d.row));
+    });
+    t.ui.layout();
+    (t, a, b)
+}
+
+fn right(row: f32) -> Vec2 {
+    at(row) + vec2(200.0, 0.0)
+}
+
+/// The letters that are drawn last, on top of everything.
+fn label_at_pointer(t: &mut Harness, width: f32) -> bool {
+    let pointer = right(2.0);
+    let list = t.ui.paint();
+    let last = list.items.last().unwrap();
+    matches!(&last.shape, Shape::Text { pos, .. } if pos.x > pointer.x && pos.x < pointer.x + width)
+}
+
+#[test]
+fn songs_can_be_dropped_onto_a_playlist() {
+    let (mut t, a, b) = playlists(rows());
+    t.ui[a].set_selected([1, 4]);
+    t.drag(at(4.0), right(2.4));
+    assert_eq!(log(&mut t), ["[1, 4] onto 2"]);
+    t.drag(at(4.0), right(0.0));
+    t.drag(at(4.0), right(8.0));
+    assert!(log(&mut t).is_empty(), "not onto a heading, nor below the last one");
+    t.ui[a].set_draggable(false);
+    t.drag(at(4.0), right(2.0));
+    assert!(log(&mut t).iter().all(|l| !l.contains("onto")));
+    assert!(t.ui[b].get_selected().is_empty());
+}
+
+#[test]
+fn playlists_can_still_be_put_in_order() {
+    let (mut t, ..) = playlists(rows().reorderable(true).draggable(true));
+    t.drag(right(1.0), right(3.0));
+    assert_eq!(log(&mut t), ["selected [1]", "moved [1] to 4"], "never onto each other");
+}
+
+#[test]
+fn a_row_can_take_songs_and_have_others_next_to_it() {
+    let (mut t, ..) = playlists(rows().accepts_rows(true));
+    t.drag(at(4.0), right(2.0));
+    t.drag(at(4.0), right(2.4));
+    t.drag(at(4.0), right(1.6));
+    assert_eq!(log(&mut t), ["selected [4]", "[4] onto 2", "dropped [4] at 3", "dropped [4] at 2"]);
+}
+
+#[test]
+fn the_playlist_under_the_pointer_lights_up() {
+    let (mut t, ..) = playlists(rows());
+    let lit = |t: &mut Harness| {
+        let accent = t.ui.theme().palette.accent;
+        let list = t.ui.paint();
+        let boxes = list.items.iter().filter_map(|i| match i.shape {
+            Shape::Box { rect, border, .. } if border == accent && rect.x >= 200.0 => Some(rect.y),
+            _ => None,
+        });
+        boxes.collect::<Vec<_>>()
+    };
+    t.move_to(at(4.0));
+    t.press();
+    t.move_to(right(2.0));
+    assert_eq!(lit(&mut t), [2.0 * ROW]);
+    t.move_to(right(0.0));
+    assert!(lit(&mut t).is_empty());
+    t.move_to(right(3.0));
+    t.key(Key::Escape);
+    assert!(lit(&mut t).is_empty());
+    t.release();
+    assert!(log(&mut t).iter().all(|l| !l.contains("onto")));
+}
+
+#[test]
+fn a_long_list_of_playlists_scrolls_while_songs_are_held_over_it() {
+    let (mut t, _, b) = playlists(rows());
+    t.ui[b].set_count(20);
+    t.move_to(at(4.0));
+    t.press();
+    t.move_to(right(9.3));
+    t.advance(Duration::from_secs(1));
+    t.release();
+    let last = log(&mut t).pop().unwrap();
+    assert!(["[4] onto 18", "[4] onto 19"].contains(&last.as_str()), "{last}");
+}
+
+#[test]
+fn a_label_can_follow_the_pointer() {
+    let (mut t, a, _) = playlists(rows());
+    let hold = |t: &mut Harness| {
+        t.advance(Duration::from_secs(1));
+        t.move_to(at(4.0));
+        t.press();
+        t.move_to(right(2.0));
+    };
+    hold(&mut t);
+    assert!(!label_at_pointer(&mut t, 60.0), "only if the application wants one");
+    t.release();
+    t.ui[a].set_drag_label(|ui, rows| format!("{} and {} more", ui.state::<Songs>().names[rows[0]], rows.len() - 1));
+    hold(&mut t);
+    assert!(label_at_pointer(&mut t, 60.0));
+    t.release();
+    assert!(!label_at_pointer(&mut t, 60.0));
+}
+
+#[test]
+fn any_node_can_be_dragged_onto_a_playlist() {
+    let (mut t, a, _) = playlists(rows());
+    let row = t.ui.parent(a).unwrap();
+    t.ui.remove(a);
+    // A card with a button and a slider in it, as wide as the list was.
+    let card = t.ui.add(
+        row,
+        scene! {
+            VBoxContainer {
+                h_expand: true,
+                Label { text: "The song that plays", min_size: (0, 40) }
+                Button { name: "Play", text: "Play" }
+                HSlider { name: "Position" }
+            }
+        },
+    );
+    t.ui.move_to(card, 0);
+    t.ui.set_draggable(card, "Now playing", String::from("song 7"));
+    let play: Handle<Button> = t.ui.get(card, "Play");
+    t.ui.connect(play, Button::PRESSED, |ui, _| say(ui, "play".into()));
+    t.drag(at(0.5), right(2.0));
+    assert_eq!(log(&mut t), ["song 7 onto 2"]);
+    t.move_to(at(0.5));
+    t.press();
+    t.move_to(right(2.0));
+    assert!(label_at_pointer(&mut t, 60.0));
+    t.release();
+    log(&mut t);
+    // What is in the card keeps its own use of the mouse.
+    let slider = t.rect(t.ui.find(card, "Position").unwrap()).center();
+    t.drag(slider, right(2.0));
+    t.click(play);
+    assert_eq!(log(&mut t), ["play"]);
+    // A button can be dragged itself, which is then no click.
+    t.ui.clear_draggable(card);
+    t.drag(at(0.5), right(2.0));
+    assert!(log(&mut t).is_empty());
+    t.ui.set_draggable(play, "", String::from("button"));
+    t.click(play);
+    let from = t.rect(play).center();
+    t.drag(from, right(3.0));
+    assert_eq!(log(&mut t), ["play", "button onto 3"]);
+    // Gone in the middle of it.
+    t.advance(Duration::from_secs(1));
+    t.move_to(from);
+    t.press();
+    t.move_to(right(3.0));
+    t.ui.remove(play);
+    t.release();
+    assert!(log(&mut t).is_empty());
+}

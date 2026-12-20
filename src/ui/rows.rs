@@ -1,27 +1,52 @@
-//! What a [`VirtualList`] needs from the tree: building its rows, and dragging them.
+//! What a [`VirtualList`] needs from the tree: building its rows, and dragging things to it.
 
-use std::time::Duration;
+use std::{any::Any, rc::Rc, time::Duration};
 
 use super::{Queued, Ui};
 use crate::{
     geom::Vec2,
     widget::{Handle, NodeId},
-    widgets::{Row, RowsDropped, RowsMoved, VirtualList},
+    widgets::{DRAG_DISTANCE, Dragged, DroppedOnto, Row, RowsDropped, RowsMoved, VirtualList},
 };
 
-/// Rows held this close to the top or bottom of a list scroll it.
+/// Things held this close to the top or bottom of a list scroll it.
 const EDGE: f32 = 28.0;
 
 /// How far above or below its list a drag still counts.
 const REACH: f32 = 40.0;
 
-/// Rows that the user is dragging.
-pub(super) struct RowDrag {
-    pub from: NodeId,
-    rows: Vec<usize>,
-    /// The list they would land in, and in front of which row.
-    target: Option<(NodeId, usize)>,
+/// What the user is dragging.
+pub(super) struct Drag {
+    pub what: Dragged,
+    /// Shown at the pointer.
+    pub label: String,
+    /// The list under the pointer, and where in it this would land, if anywhere.
+    target: Option<(NodeId, Option<Place>)>,
     scrolling: bool,
+}
+
+impl Drag {
+    pub fn from(&self) -> NodeId {
+        match &self.what {
+            Dragged::Rows { from, .. } => from.id(),
+            Dragged::Node { from, .. } => *from,
+        }
+    }
+}
+
+/// Where something would land in a list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Place {
+    /// In front of this row.
+    Gap(usize),
+    /// Onto this row.
+    Row(usize),
+}
+
+/// A node that can be dragged, see [`Ui::set_draggable`].
+pub(super) struct Draggable {
+    label: String,
+    value: Rc<dyn Any>,
 }
 
 impl Ui {
@@ -85,10 +110,12 @@ impl Ui {
             let fixed = source.fixed.as_ref().map_or(Vec::new(), |f| (0..count).map(|i| f(self, i)).collect());
             let Some(list) = self.list_mut(id) else { return false };
             let to = list.take_in(keys, fixed);
-            if let Some(d) = self.drag.as_mut().filter(|d| d.from == id) {
-                d.rows = d.rows.iter().filter_map(|i| to(*i)).collect();
-                d.rows.sort();
-                if d.rows.is_empty() {
+            if let Some(Dragged::Rows { from, rows }) = self.drag.as_mut().map(|d| &mut d.what)
+                && from.id() == id
+            {
+                *rows = rows.iter().filter_map(|i| to(*i)).collect();
+                rows.sort();
+                if rows.is_empty() {
                     self.drag = None;
                 }
             }
@@ -176,55 +203,126 @@ impl Ui {
         }
     }
 
-    // ---- Dragging rows ----
+    // ---- Dragging ----
 
-    pub(crate) fn is_dragging_rows(&self) -> bool {
+    /// Lets the user drag a node onto the rows of a [`VirtualList`] that
+    /// [accepts](VirtualList::accepts_onto) it. The list then sends
+    /// [`VirtualList::DROPPED_ONTO`] with `value`. The `label` is shown at the pointer meanwhile,
+    /// unless it is empty.
+    ///
+    /// Buttons and the like inside the node keep their own use of the mouse. Call this again to
+    /// change the label or the value.
+    pub fn set_draggable(&mut self, node: impl Into<NodeId>, label: impl Into<String>, value: impl Any) {
+        let id = node.into();
+        if self.contains(id) {
+            self.draggables.insert(id, Draggable { label: label.into(), value: Rc::new(value) });
+        }
+    }
+
+    pub fn clear_draggable(&mut self, node: impl Into<NodeId>) {
+        self.draggables.remove(&node.into());
+    }
+
+    /// Remembers what a press could start to drag. `used_by` is the node that took the press.
+    pub(super) fn prepare_drag(&mut self, pos: Vec2, used_by: Option<NodeId>) {
+        self.held = None;
+        if self.draggables.is_empty() {
+            return;
+        }
+        let front = self.hit_solid(pos, &|n| self.draggables.contains_key(&n));
+        let Some(id) = front.and_then(|f| self.ancestors(f).find(|a| self.draggables.contains_key(a))) else { return };
+        let inside = used_by != Some(id) && self.is_inside(used_by, id);
+        if !inside && self.is_enabled(id) {
+            self.held = Some((id, pos));
+        }
+    }
+
+    /// Starts to drag the node that is held once the pointer has moved far enough.
+    pub(super) fn start_node_drag(&mut self, pos: Vec2) {
+        let Some((from, at)) = self.held else { return };
+        if (pos.x - at.x).hypot(pos.y - at.y) <= DRAG_DISTANCE {
+            return;
+        }
+        self.held = None;
+        let Some(d) = self.draggables.get(&from) else { return };
+        let (what, label) = (Dragged::Node { from, value: d.value.clone() }, d.label.clone());
+        // So that a button which is dragged is not clicked as well.
+        self.let_go();
+        self.start_drag(what, label);
+    }
+
+    pub(super) fn is_dragging_node(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| matches!(d.what, Dragged::Node { .. }))
+    }
+
+    pub(crate) fn is_dragging(&self) -> bool {
         self.drag.is_some()
     }
 
-    /// Where a list shows that rows would land.
-    pub(crate) fn row_gap(&self, list: NodeId) -> Option<usize> {
-        self.drag.as_ref()?.target.filter(|t| t.0 == list).map(|t| t.1)
+    /// Where a list shows that something would land.
+    pub(crate) fn drop_place(&self, list: NodeId) -> Option<Place> {
+        self.drag.as_ref()?.target.filter(|t| t.0 == list)?.1
     }
 
     pub(crate) fn start_row_drag(&mut self, from: NodeId, rows: Vec<usize>) {
-        self.hide_tooltip();
-        self.drag = Some(RowDrag { from, rows, target: None, scrolling: false });
-        self.move_row_drag();
+        let label = self.list(from).and_then(|l| l.source.label.clone()).map_or(String::new(), |f| f(self, &rows));
+        self.start_drag(Dragged::Rows { from: Handle::new(from), rows }, label);
     }
 
-    pub(super) fn cancel_row_drag(&mut self) {
+    fn start_drag(&mut self, what: Dragged, label: String) {
+        self.hide_tooltip();
+        self.drag = Some(Drag { what, label, target: None, scrolling: false });
+        self.move_drag();
+    }
+
+    pub(super) fn cancel_drag(&mut self) {
+        self.held = None;
         if self.drag.take().is_some() {
             self.request_redraw();
         }
     }
 
-    /// The list that would take the rows if they were dropped now.
-    fn row_target(&self, from: NodeId) -> Option<NodeId> {
-        let (p, source) = (self.pointer?, self.list(from)?);
+    /// The list that the pointer drags over, if it wants what is dragged.
+    fn drag_target(&self) -> Option<(NodeId, Option<Place>)> {
+        let (p, drag) = (self.pointer?, self.drag.as_ref()?);
+        let from = drag.from();
+        let source = self.list(from);
+        // Whether it can go between rows, and onto them.
         let takes = |id: NodeId| {
             let list = self.list(id).filter(|_| self.is_enabled(id))?;
-            let fits =
-                if id == from { list.get_reorderable() } else { source.get_draggable() && list.get_accepts_rows() };
-            fits.then_some(id)
+            let onto = list.source.onto.is_some();
+            let (between, onto) = match source {
+                Some(_) if id == from => (list.get_reorderable(), false),
+                Some(s) => (s.get_draggable() && list.get_accepts_rows(), s.get_draggable() && onto),
+                None => (false, onto),
+            };
+            (between || onto).then_some((id, between, onto))
         };
         let over = self.hit(p).and_then(|h| self.ancestors(h).find_map(takes));
-        over.or_else(|| {
+        let (id, between, onto) = over.or_else(|| {
             // Holding rows a little above or below their list scrolls it.
-            let (at, view) = (self.placement(from).undo(p), source.view());
+            let (at, view) = (self.placement(from).undo(p), source?.view());
             let near = at.x >= view.x && at.x < view.right() && at.y > view.y - REACH && at.y < view.bottom() + REACH;
             takes(from).filter(|_| near)
-        })
+        })?;
+        let (list, y) = (self.list(id)?, self.placement(id).undo(p).y);
+        if onto
+            && let Some((row, part)) = list.row_under(y)
+            && (!between || (0.25..0.75).contains(&part))
+            && list.source.onto.as_ref().is_some_and(|f| f(self, row))
+        {
+            return Some((id, Some(Place::Row(row))));
+        }
+        Some((id, between.then(|| Place::Gap(list.gap_at(y)))))
     }
 
     /// Follows the pointer.
-    pub(crate) fn move_row_drag(&mut self) {
-        let Some(from) = self.drag.as_ref().map(|d| d.from) else { return };
-        let target = self.row_target(from).and_then(|id| {
-            let at = self.placement(id).undo(self.pointer?);
-            Some((id, self.list(id)?.gap_at(at.y)))
-        });
-        let fast = self.drag_speed(target) != 0.0;
+    pub(crate) fn move_drag(&mut self) {
+        if self.drag.is_none() {
+            return;
+        }
+        let target = self.drag_target();
+        let fast = self.drag_speed(target.map(|t| t.0)) != 0.0;
         let Some(d) = &mut self.drag else { return };
         d.target = target;
         if fast && !std::mem::replace(&mut d.scrolling, true) {
@@ -234,9 +332,9 @@ impl Ui {
     }
 
     /// In pixels per second. Faster the closer the pointer is to an edge, or past it.
-    fn drag_speed(&self, target: Option<(NodeId, usize)>) -> f32 {
+    fn drag_speed(&self, list: Option<NodeId>) -> f32 {
         let speed = || {
-            let (id, _) = target?;
+            let id = list?;
             let (y, view) = (self.placement(id).undo(self.pointer?).y, self.list(id)?.view());
             let edge = EDGE.min(view.h / 4.0);
             let past = (y - (view.bottom() - edge)).max(0.0) - (view.y + edge - y).max(0.0);
@@ -246,33 +344,40 @@ impl Ui {
     }
 
     fn scroll_for_drag(&mut self, passed: Duration) -> bool {
-        let Some(target) = self.drag.as_ref().map(|d| d.target) else { return false };
-        let pixels = self.drag_speed(target) * passed.as_secs_f32();
+        let Some(drag) = &self.drag else { return false };
+        let list = drag.target.map(|t| t.0);
+        let pixels = self.drag_speed(list) * passed.as_secs_f32();
         let goes_on = passed.is_zero()
-            || (pixels != 0.0 && target.and_then(|t| self.list_mut(t.0)).is_some_and(|l| l.scroll_by(pixels)));
+            || (pixels != 0.0 && list.and_then(|l| self.list_mut(l)).is_some_and(|l| l.scroll_by(pixels)));
         if goes_on {
             self.request_layout();
-            self.move_row_drag();
+            self.move_drag();
         } else if let Some(d) = &mut self.drag {
             d.scrolling = false;
         }
         goes_on
     }
 
-    pub(crate) fn drop_rows(&mut self) {
-        self.move_row_drag();
+    pub(crate) fn drop_dragged(&mut self) {
+        self.move_drag();
         self.request_redraw();
-        let Some(RowDrag { from, rows, target: Some((list, to)), .. }) = self.drag.take() else { return };
-        if list != from {
-            let dropped = RowsDropped { from: Handle::new(from), rows, to };
-            return self.emit_from(list, VirtualList::ROWS_DROPPED.name(), dropped);
+        let Some(Drag { what, target: Some((list, Some(place))), .. }) = self.drag.take() else { return };
+        let to = match place {
+            Place::Row(row) => {
+                return self.emit_from(list, VirtualList::DROPPED_ONTO.name(), DroppedOnto { what, row });
+            }
+            Place::Gap(to) => to,
+        };
+        let Dragged::Rows { from, rows } = what else { return };
+        if list != from.id() {
+            return self.emit_from(list, VirtualList::ROWS_DROPPED.name(), RowsDropped { from, rows, to });
         }
         let moved = RowsMoved { rows, to };
         if !moved.changes_nothing()
-            && let Some(l) = self.list_mut(from)
+            && let Some(l) = self.list_mut(list)
         {
             l.follow(&moved);
-            self.emit_from(from, VirtualList::ROWS_MOVED.name(), moved);
+            self.emit_from(list, VirtualList::ROWS_MOVED.name(), moved);
             self.request_layout();
         }
     }

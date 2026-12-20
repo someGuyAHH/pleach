@@ -1,6 +1,7 @@
 //! A list whose rows are built by the application, and only while they can be seen.
 
 use std::{
+    any::Any,
     collections::{BTreeSet, HashMap},
     fmt,
     ops::Range,
@@ -14,7 +15,7 @@ use crate::{
     scene::{IntoNode, Scene},
     signal::Signal,
     theme::{Part, State},
-    ui::Ui,
+    ui::{Place, Ui},
     widget::{Event, Handle, Key, KeyPress, Mods, MouseButton, NodeId, Widget},
     widgets::{
         Control,
@@ -25,7 +26,7 @@ use crate::{
 };
 
 /// How far the pointer moves with the button held before it is a drag.
-const DRAG_DISTANCE: f32 = 5.0;
+pub(crate) const DRAG_DISTANCE: f32 = 5.0;
 
 /// Sent with [`VirtualList::MENU_REQUESTED`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,10 +83,43 @@ pub struct RowsDropped {
     pub to: usize,
 }
 
+/// Something the user drags.
+#[derive(Clone, Debug)]
+pub enum Dragged {
+    Rows {
+        from: Handle<VirtualList>,
+        rows: Vec<usize>,
+    },
+    /// A node with [`Ui::set_draggable`]. [`Dragged::value`] reads the value.
+    Node {
+        from: NodeId,
+        value: Rc<dyn Any>,
+    },
+}
+
+impl Dragged {
+    /// What was given to [`Ui::set_draggable`], if it is a `T`.
+    pub fn value<T: 'static>(&self) -> Option<&T> {
+        match self {
+            Dragged::Node { value, .. } => value.downcast_ref(),
+            Dragged::Rows { .. } => None,
+        }
+    }
+}
+
+/// Sent with [`VirtualList::DROPPED_ONTO`].
+#[derive(Clone, Debug)]
+pub struct DroppedOnto {
+    pub what: Dragged,
+    pub row: usize,
+}
+
 type BuildFn = Rc<dyn Fn(&mut Ui, usize) -> Scene>;
 type BuiltFn = Rc<dyn Fn(&mut Ui, NodeId, usize)>;
 type KeyFn = Rc<dyn Fn(&Ui, usize) -> u64>;
-type FixedFn = Rc<dyn Fn(&Ui, usize) -> bool>;
+/// Answers yes or no about a row.
+type AskFn = Rc<dyn Fn(&Ui, usize) -> bool>;
+type LabelFn = Rc<dyn Fn(&Ui, &[usize]) -> String>;
 
 /// The closures that tell a list what its rows are.
 #[derive(Clone)]
@@ -93,7 +127,9 @@ pub(crate) struct RowSource {
     pub build: BuildFn,
     pub on_built: Option<BuiltFn>,
     pub key: Option<KeyFn>,
-    pub fixed: Option<FixedFn>,
+    pub fixed: Option<AskFn>,
+    pub onto: Option<AskFn>,
+    pub label: Option<LabelFn>,
 }
 
 /// A row that exists.
@@ -179,13 +215,15 @@ impl VirtualList {
     pub const ROWS_MOVED: Signal<Self, RowsMoved> = Signal::new("rows_moved");
     /// Sent by the list that rows of another one were dropped on.
     pub const ROWS_DROPPED: Signal<Self, RowsDropped> = Signal::new("rows_dropped");
+    /// Sent when something is dropped onto a row, see [`VirtualList::accepts_onto`].
+    pub const DROPPED_ONTO: Signal<Self, DroppedOnto> = Signal::new("dropped_onto");
 
     /// Every row is `height` high. `build` makes the one with the given index when it comes into
     /// sight, and it is removed when it leaves. So anything that should last belongs in your data.
     pub fn new<N: IntoNode>(height: f32, build: impl Fn(&mut Ui, usize) -> N + 'static) -> Self {
         let build: BuildFn = Rc::new(move |ui, i| build(ui, i).into_scene());
         VirtualList {
-            source: RowSource { build, on_built: None, key: None, fixed: None },
+            source: RowSource { build, on_built: None, key: None, fixed: None, onto: None, label: None },
             height: height.max(1.0),
             count: 0,
             reorderable: false,
@@ -230,6 +268,24 @@ impl VirtualList {
     pub fn fixed(mut self, f: impl Fn(&Ui, usize) -> bool + 'static) -> Self {
         self.source.fixed = Some(Rc::new(f));
         self
+    }
+
+    /// Which rows take what is dropped onto them, such as playlists that take songs: rows of other
+    /// lists, and nodes with [`Ui::set_draggable`]. Such a row lights up under the pointer. The
+    /// list's own rows never land on each other.
+    pub fn accepts_onto(mut self, f: impl Fn(&Ui, usize) -> bool + 'static) -> Self {
+        self.source.onto = Some(Rc::new(f));
+        self
+    }
+
+    /// A text that follows the pointer while the given rows are dragged.
+    pub fn drag_label(mut self, f: impl Fn(&Ui, &[usize]) -> String + 'static) -> Self {
+        self.set_drag_label(f);
+        self
+    }
+
+    pub fn set_drag_label(&mut self, f: impl Fn(&Ui, &[usize]) -> String + 'static) {
+        self.source.label = Some(Rc::new(f));
     }
 
     settings! {
@@ -384,6 +440,13 @@ impl VirtualList {
         if gap == 0 && self.is_fixed(0) { 1 } else { gap }
     }
 
+    /// The row at a height in the window, and how far down in it that is, from 0.0 to 1.0.
+    pub(crate) fn row_under(&self, y: f32) -> Option<(usize, f32)> {
+        let at = (y - self.view.y + self.scroll.offset) / self.height;
+        let inside = y >= self.view.y && y < self.view.bottom() && at < self.count as f32;
+        inside.then(|| (at as usize, at.fract()))
+    }
+
     /// Returns whether there was anything left to scroll.
     pub(crate) fn scroll_by(&mut self, pixels: f32) -> bool {
         let before = self.scroll.offset;
@@ -506,8 +569,8 @@ impl VirtualList {
     }
 
     fn release(&mut self, cx: &mut Cx, inside: bool) {
-        if cx.ui.is_dragging_rows() {
-            return cx.ui.later(Ui::drop_rows);
+        if cx.ui.is_dragging() {
+            return cx.ui.later(Ui::drop_dragged);
         }
         let Some(p) = self.pressed.take().filter(|_| inside) else { return };
         if p.pick {
@@ -520,8 +583,8 @@ impl VirtualList {
     }
 
     fn drag(&mut self, cx: &mut Cx, pos: Vec2) {
-        if cx.ui.is_dragging_rows() {
-            return cx.ui.later(Ui::move_row_drag);
+        if cx.ui.is_dragging() {
+            return cx.ui.later(Ui::move_drag);
         }
         let Some(p) = self.pressed else { return };
         let far = (pos.x - p.pos.x).hypot(pos.y - p.pos.y) > DRAG_DISTANCE;
@@ -618,7 +681,7 @@ impl Widget for VirtualList {
         }
         let accent = cx.theme().palette.accent;
         let hover = cx.style(Part::Item, State { hovered: true, ..State::default() });
-        let hot = cx.ui.pointer_inside(cx.id()).filter(|_| !cx.ui.is_dragging_rows() && cx.ui.is_enabled(cx.id()));
+        let hot = cx.ui.pointer_inside(cx.id()).filter(|_| !cx.ui.is_dragging() && cx.ui.is_enabled(cx.id()));
         self.hot = hot.and_then(|pos| self.row_at(pos)).filter(|i| !self.is_fixed(*i));
         p.push_clip(self.view);
         for i in self.in_sight() {
@@ -644,7 +707,13 @@ impl Widget for VirtualList {
             p.rounded(r, [radius; 4], Color::TRANSPARENT, accent, 2.0);
         }
         p.pop_clip();
-        if let Some(gap) = cx.ui.row_gap(cx.id()) {
+        let place = cx.ui.drop_place(cx.id());
+        if let Some(Place::Row(i)) = place {
+            let r = self.row_rect(i).snapped(cx.ui.scale());
+            let radius = cx.style(Part::Item, State::default()).radius;
+            p.clipped(self.view, |p| p.rounded(r, [radius; 4], accent.fade(0.2), accent, 2.0));
+        }
+        if let Some(Place::Gap(gap)) = place {
             let r = self.row_rect(gap);
             let y = (r.y - 1.0).clamp(self.view.y, (self.view.bottom() - 2.0).max(self.view.y));
             p.fill(Rect { y, h: 2.0, ..r }.snapped(cx.ui.scale()), accent);

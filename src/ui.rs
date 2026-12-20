@@ -16,7 +16,8 @@ use slotmap::{SlotMap, new_key_type};
 
 mod rows;
 
-use self::rows::RowDrag;
+pub(crate) use self::rows::Place;
+use self::rows::{Drag, Draggable};
 use crate::{
     cx::Cx,
     draw::{DrawList, Painter},
@@ -216,7 +217,10 @@ pub struct Ui {
     lists: Vec<NodeId>,
     /// Whether a row could not be built again because the pointer holds something in it.
     rows_wait: bool,
-    drag: Option<RowDrag>,
+    drag: Option<Drag>,
+    draggables: HashMap<NodeId, Draggable>,
+    /// The draggable node that was pressed, and where.
+    held: Option<(NodeId, Vec2)>,
     laying_out: bool,
     focus_by_keyboard: bool,
     pointer: Option<Vec2>,
@@ -302,6 +306,8 @@ impl Ui {
             lists: Vec::new(),
             rows_wait: false,
             drag: None,
+            draggables: HashMap::new(),
+            held: None,
             laying_out: false,
             focus_by_keyboard: false,
             pointer: None,
@@ -394,7 +400,9 @@ impl Ui {
         self.hovered = lost(self.hovered);
         self.focused = lost(self.focused);
         self.captured = self.captured.filter(|(n, _)| !gone.contains(n));
-        self.drag = self.drag.take().filter(|d| !gone.contains(&d.from));
+        self.drag = self.drag.take().filter(|d| !gone.contains(&d.from()));
+        self.draggables.retain(|n, _| !gone.contains(n));
+        self.held = self.held.filter(|(n, _)| !gone.contains(n));
         self.watched.retain(|n, _| !gone.contains(n));
         self.looks.retain(|n, _| !gone.contains(n));
         self.tweens.retain(|t| !gone.contains(&t.node));
@@ -1062,8 +1070,11 @@ impl Ui {
                 if self.pointer.replace(p) != Some(p) {
                     self.pointer_was_used();
                 }
+                self.start_node_drag(p);
                 self.update_hover();
-                if let Some(id) = self.captured.map(|c| c.0).or(self.hovered) {
+                if self.is_dragging_node() {
+                    self.move_drag();
+                } else if let Some(id) = self.captured.map(|c| c.0).or(self.hovered) {
                     self.deliver(id, &Event::Move { pos: p });
                 }
             }
@@ -1074,6 +1085,11 @@ impl Ui {
             Input::Pressed(b) => self.press(b),
             Input::Released(button) => {
                 self.pointer_was_used();
+                self.held = None;
+                if self.is_dragging_node() && button == MouseButton::Left {
+                    self.drop_dragged();
+                    self.update_hover();
+                }
                 if let Some((id, b)) = self.captured
                     && b == button
                 {
@@ -1092,12 +1108,8 @@ impl Ui {
             }
             Input::Minimized(m) => self.minimize(m),
             Input::FocusLost => {
-                self.cancel_row_drag();
-                if let Some((id, button)) = self.captured.take() {
-                    self.build_waiting_rows();
-                    self.deliver(id, &Event::Release { pos: self.pointer.unwrap_or_default(), button, inside: false });
-                    self.update_hover();
-                }
+                self.cancel_drag();
+                self.let_go();
             }
             Input::Mods(m) => self.mods = m,
             Input::Key(k) => self.key(k),
@@ -1109,6 +1121,15 @@ impl Ui {
             }
         }
         self.flush();
+    }
+
+    /// Ends what the mouse is holding, without a click.
+    fn let_go(&mut self) {
+        if let Some((id, button)) = self.captured.take() {
+            self.build_waiting_rows();
+            self.deliver(id, &Event::Release { pos: self.pointer.unwrap_or_default(), button, inside: false });
+            self.update_hover();
+        }
     }
 
     fn press(&mut self, button: MouseButton) {
@@ -1134,7 +1155,11 @@ impl Ui {
             return;
         }
         let blocking = self.blocking();
-        if let Some(id) = self.bubble(target, &Event::Press { pos, button, clicks, mods: self.mods }) {
+        let user = self.bubble(target, &Event::Press { pos, button, clicks, mods: self.mods });
+        if button == MouseButton::Left {
+            self.prepare_drag(pos, user);
+        }
+        if let Some(id) = user {
             self.captured = Some((id, button));
             // A press that opened a popup has already moved focus there.
             if self.focusable(id) && self.blocking() == blocking && !self.in_attached(id) {
@@ -1148,8 +1173,8 @@ impl Ui {
         self.blink_start = self.now;
         self.request_redraw();
         let (key, mods) = (k.key, k.mods);
-        if key == Key::Escape && self.is_dragging_rows() {
-            return self.cancel_row_drag();
+        if key == Key::Escape && self.is_dragging() {
+            return self.cancel_drag();
         }
         if let Some(p) = self.popups.last().filter(|p| p.is_attached())
             && LIST_KEYS.contains(&key)
@@ -1240,8 +1265,12 @@ impl Ui {
     /// The front-most node under a point. Open popups hide everything behind them, unless they are
     /// attached to something.
     fn hit(&self, p: Vec2) -> Option<NodeId> {
+        self.hit_solid(p, &|_| false)
+    }
+
+    fn hit_solid(&self, p: Vec2, solid: &dyn Fn(NodeId) -> bool) -> Option<NodeId> {
         for popup in self.popups.iter().rev() {
-            let hit = self.hit_in(popup.root, p, &|_| false);
+            let hit = self.hit_in(popup.root, p, solid);
             if !popup.is_attached() || hit.is_some() {
                 return hit;
             }
@@ -1249,7 +1278,7 @@ impl Ui {
                 return Some(popup.root);
             }
         }
-        self.hit_in(self.root, p, &|_| false)
+        self.hit_in(self.root, p, solid)
     }
 
     /// The front-most node under a point inside `id`. Nodes that let the pointer through only count
@@ -1320,7 +1349,8 @@ impl Ui {
     }
 
     fn update_hover(&mut self) {
-        let under = self.pointer.and_then(|p| self.hit(p));
+        // While a node is dragged, only lists that want it react.
+        let under = self.pointer.filter(|_| !self.is_dragging_node()).and_then(|p| self.hit(p));
         let new = match self.captured {
             Some((c, _)) => under.filter(|u| self.ancestors(*u).any(|a| a == c)).map(|_| c),
             None => under,
@@ -1905,6 +1935,10 @@ impl Ui {
         if self.tooltip_shown {
             self.paint_tooltip(&mut p);
         }
+        if let Some(d) = self.drag.as_ref().filter(|d| !d.label.is_empty()) {
+            let (text, from) = (d.label.clone(), d.from());
+            self.paint_note(&mut p, &text, from);
+        }
         self.images.skip_unseen(self.frame);
         // Pictures that were there at once have told so.
         self.flush();
@@ -1979,13 +2013,18 @@ impl Ui {
     }
 
     fn paint_tooltip(&mut self, p: &mut Painter) {
-        let (Some(text), Some(at), Some(over)) = (self.tooltip().map(String::from), self.pointer, self.hovered) else {
-            return;
-        };
-        let theme = self.theme_of(over);
+        if let (Some(text), Some(over)) = (self.tooltip().map(String::from), self.hovered) {
+            self.paint_note(p, &text, over);
+        }
+    }
+
+    /// A little text next to the pointer, in the theme of a node.
+    fn paint_note(&mut self, p: &mut Painter, text: &str, node: NodeId) {
+        let Some(at) = self.pointer else { return };
+        let theme = self.theme_of(node);
         let style = theme.style(Part::Tooltip, "", State::default());
         let font = theme.font_for(&style);
-        let t = self.text.layout(&text, &font, Some(320.0));
+        let t = self.text.layout(text, &font, Some(320.0));
         let size = t.size() + vec2(16.0, 8.0);
         let mut pos = at + vec2(10.0, 20.0);
         if pos.y + size.y > self.size.y {

@@ -59,6 +59,7 @@ fn rendering() {
     pictures_have_round_corners(&mut gpu);
     shrunk_pictures_stay_smooth(&mut gpu);
     a_list_shows_its_selection_and_the_drop_line(&mut gpu);
+    a_row_lights_up_under_what_is_dragged(&mut gpu);
     examples(&mut gpu);
 }
 
@@ -293,6 +294,24 @@ fn a_list_shows_its_selection_and_the_drop_line(gpu: &mut Headless) {
     let img = gpu.capture(&mut t.ui).unwrap();
     assert_eq!([59, 60].map(|y| pixel(&img, 50, y)), [accent; 2]);
     assert_eq!([57, 62].map(|y| pixel(&img, 50, y)), [PANEL; 2]);
+}
+
+fn a_row_lights_up_under_what_is_dragged(gpu: &mut Headless) {
+    let mut t = Harness::new(120.0, 100.0);
+    let accent = t.ui.theme().palette.accent;
+    let root = t.ui.root();
+    let col = t.ui.add(root, VBoxContainer::new().gap(0.0));
+    let card = t.ui.add(col, Control.min_size((0.0, 20.0)));
+    t.ui.add(col, VirtualList::new(20.0, |_, _| Control).count(3).accepts_onto(|_, _| true).v_expand(true));
+    t.ui.set_draggable(card, "", 1);
+    t.move_to(vec2(50.0, 10.0));
+    t.press();
+    t.move_to(vec2(50.0, 50.0));
+    let img = gpu.capture(&mut t.ui).unwrap();
+    assert!(close(pixel(&img, 50, 40), accent) && close(pixel(&img, 50, 59), accent));
+    let inside = pixel(&img, 50, 50);
+    assert!(inside != PANEL && !close(inside, accent), "text stays readable on it: {inside:?}");
+    assert_eq!([30, 70].map(|y| pixel(&img, 50, y)), [PANEL; 2]);
 }
 
 fn a_slider_shows_its_second_range(gpu: &mut Headless) {
