@@ -34,6 +34,9 @@ const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 const BLINK: Duration = Duration::from_millis(530);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
+/// The keys an attached popup gets before the focused widget does.
+const LIST_KEYS: [Key; 6] = [Key::Up, Key::Down, Key::PageUp, Key::PageDown, Key::Enter, Key::Escape];
+
 /// The sizes Ctrl+Plus and Ctrl+Minus go through, the same as in web browsers.
 const ZOOM_STEPS: [f32; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
@@ -62,7 +65,9 @@ struct Node {
 struct Popup {
     root: NodeId,
     owner: NodeId,
-    anchor: Rect,
+    /// The place to open next to. Without one, the popup is attached: it follows its owner, leaves
+    /// focus alone and does not block the rest of the window.
+    anchor: Option<Rect>,
     restore_focus: Option<NodeId>,
 }
 
@@ -812,11 +817,15 @@ impl Ui {
         {
             self.focused = None;
         }
+        if self.popups.iter().any(|p| p.anchor.is_none() && !self.is_shown(p.owner)) {
+            self.close_attached(|ui, p| !ui.is_shown(p.owner));
+        }
         self.update_hover();
     }
 
     fn place_popup(&mut self, i: usize) {
-        let (id, anchor) = (self.popups[i].root, self.popups[i].anchor);
+        let (id, owner) = (self.popups[i].root, self.popups[i].owner);
+        let anchor = self.popups[i].anchor.unwrap_or_else(|| self.rect(owner));
         let (min, win) = (self.measure(id), self.size);
         let size = vec2(min.x.max(anchor.w).min(win.x), min.y.min(win.y - 8.0));
         let (below, above) = (anchor.bottom() + 3.0, anchor.y - 3.0 - size.y);
@@ -915,10 +924,7 @@ impl Ui {
         self.pointer_was_used();
         let Some(pos) = self.pointer else { return };
         self.hide_tooltip();
-        if let Some(p) = self.popups.last()
-            && !self.rect(p.root).contains(pos)
-        {
-            self.close_popups();
+        if !self.close_popups_around(pos) {
             return;
         }
         let clicks = match self.last_press {
@@ -936,11 +942,11 @@ impl Ui {
         if !self.is_enabled(target) {
             return;
         }
-        let popups = self.popups.len();
+        let menus = self.menus();
         if let Some(id) = self.bubble(target, &Event::Press { pos, button, clicks, mods: self.mods }) {
             self.captured = Some((id, button));
             // A press that opened a popup has already moved focus there.
-            if self.focusable(id) && self.popups.len() == popups {
+            if self.focusable(id) && self.menus() == menus && !self.in_attached(id) {
                 self.focus_with(id, false);
             }
         }
@@ -951,6 +957,19 @@ impl Ui {
         self.blink_start = self.now;
         self.request_redraw();
         let (key, mods) = (k.key, k.mods);
+        if let Some(p) = self.popups.last().filter(|p| p.anchor.is_none())
+            && LIST_KEYS.contains(&key)
+            && !mods.ctrl
+            && !mods.alt
+        {
+            let root = p.root;
+            if self.deliver(root, &Event::Key(k.clone())) {
+                return;
+            }
+            if key == Key::Escape {
+                return self.close_popup(root);
+            }
+        }
         if let Some(f) = self.focused
             && self.is_enabled(f)
             && self.bubble(f, &Event::Key(k)).is_some()
@@ -988,9 +1007,19 @@ impl Ui {
         self.run(id, |w, cx| w.event(cx, event)).unwrap_or(false)
     }
 
-    /// The front-most node under a point. Open popups hide everything behind them.
+    /// The front-most node under a point. Open popups hide everything behind them, unless they are
+    /// attached to something.
     fn hit(&self, p: Vec2) -> Option<NodeId> {
-        self.hit_in(self.popups.last().map_or(self.root, |popup| popup.root), p, &|_| false)
+        for popup in self.popups.iter().rev() {
+            let hit = self.hit_in(popup.root, p, &|_| false);
+            if popup.anchor.is_some() || hit.is_some() {
+                return hit;
+            }
+            if self.rect(popup.root).contains(p) {
+                return Some(popup.root);
+            }
+        }
+        self.hit_in(self.root, p, &|_| false)
     }
 
     /// The front-most node under a point inside `id`. Nodes that let the pointer through only count
@@ -1107,6 +1136,7 @@ impl Ui {
                 self.queue.push_back(Queued::Event(old, Event::Blur));
             }
             self.queue.push_back(Queued::Event(id, Event::Focus { by_keyboard }));
+            self.close_unfocused();
         }
     }
 
@@ -1115,6 +1145,7 @@ impl Ui {
         if let Some(old) = self.focused.take() {
             self.queue.push_back(Queued::Event(old, Event::Blur));
             self.request_redraw();
+            self.close_unfocused();
         }
     }
 
@@ -1122,7 +1153,8 @@ impl Ui {
     pub fn focus_next(&mut self, backwards: bool) {
         self.layout();
         let mut stops = Vec::new();
-        self.collect_stops(self.popups.last().map_or(self.root, |p| p.root), &mut stops);
+        let menu = self.popups.iter().rev().find(|p| p.anchor.is_some());
+        self.collect_stops(menu.map_or(self.root, |p| p.root), &mut stops);
         if stops.is_empty() {
             return;
         }
@@ -1169,14 +1201,83 @@ impl Ui {
     /// outside closes it, as does removing `owner`.
     pub fn open_popup<N: IntoNode>(&mut self, owner: impl Into<NodeId>, anchor: Rect, node: N) -> N::Handle {
         let owner = owner.into();
-        let theme = self.theme_of(owner);
-        let root = self.grow(node.into_scene(), None);
-        self.node_mut(root).theme = Some(theme);
-        let restore_focus = if self.focusable(owner) { Some(owner) } else { self.focused };
-        self.popups.push(Popup { root, owner, anchor, restore_focus });
+        let goes_back = self.focusable(owner) && !self.in_attached(owner);
+        let restore_focus = if goes_back { Some(owner) } else { self.focused };
+        let root = self.push_popup(owner, Some(anchor), restore_focus, node.into_scene());
         self.focus_with(root, self.focus_by_keyboard);
-        self.request_layout();
         N::handle(root)
+    }
+
+    /// Opens `node` right under `owner`, such as suggestions under a text field. Focus stays where
+    /// it is, so typing goes on, and the rest of the window can still be used.
+    ///
+    /// Up, Down, Page Up, Page Down, Enter and Escape go to `node` first, and on to the focused
+    /// widget if it does not use them. Escape closes the popup if nobody wants it. So does a click
+    /// elsewhere, focus moving away, and attaching something else to the same owner.
+    pub fn attach_popup<N: IntoNode>(&mut self, owner: impl Into<NodeId>, node: N) -> N::Handle {
+        let owner = owner.into();
+        self.close_attached(|_, p| p.owner == owner);
+        N::handle(self.push_popup(owner, None, None, node.into_scene()))
+    }
+
+    fn push_popup(&mut self, owner: NodeId, anchor: Option<Rect>, back: Option<NodeId>, scene: Scene) -> NodeId {
+        let theme = self.theme_of(owner);
+        let root = self.grow(scene, None);
+        self.node_mut(root).theme = Some(theme);
+        self.popups.push(Popup { root, owner, anchor, restore_focus: back });
+        self.request_layout();
+        root
+    }
+
+    /// How many open popups are not attached to anything.
+    fn menus(&self) -> usize {
+        self.popups.iter().filter(|p| p.anchor.is_some()).count()
+    }
+
+    /// Whether a node is part of an attached popup.
+    fn in_attached(&self, id: NodeId) -> bool {
+        let top = self.ancestors(id).last();
+        self.popups.iter().any(|p| p.anchor.is_none() && Some(p.root) == top)
+    }
+
+    fn close_attached(&mut self, which: impl Fn(&Ui, &Popup) -> bool) {
+        let gone: Vec<_> =
+            self.popups.iter().filter(|p| p.anchor.is_none() && which(self, p)).map(|p| p.root).collect();
+        gone.into_iter().for_each(|p| self.close_popup(p));
+    }
+
+    /// Closes attached popups once focus is neither in them nor in their owner.
+    fn close_unfocused(&mut self) {
+        if self.popups.is_empty() {
+            return;
+        }
+        let near: Vec<_> = self.focused.map_or(Vec::new(), |f| self.origins(f).collect());
+        self.close_attached(|_, p| !near.contains(&p.root) && !near.contains(&p.owner));
+    }
+
+    /// Closes the popups that a press at `pos` is outside of. Returns whether the press still counts.
+    fn close_popups_around(&mut self, pos: Vec2) -> bool {
+        while let Some(p) = self.popups.last() {
+            let (root, owner, attached) = (p.root, p.owner, p.anchor.is_none());
+            if self.rect(root).contains(pos) {
+                break;
+            }
+            if attached {
+                if self.hit(pos).is_some_and(|h| self.origins(h).any(|n| n == owner)) {
+                    break;
+                }
+                self.close_popup(root);
+                // Something under it may have moved focus or be gone.
+                self.layout();
+            } else {
+                // Menus opened from each other close together.
+                while let Some(p) = self.popups.last().filter(|p| p.anchor.is_some()) {
+                    self.close_popup(p.root);
+                }
+                return false;
+            }
+        }
+        true
     }
 
     /// Closes a popup once the signals already on their way have been handled.

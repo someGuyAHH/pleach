@@ -354,13 +354,13 @@ fn build(ui: &mut Ui, parent: NodeId) {
 
 ### PopupMenu
 
-A menu that floats above everything else. Open it with `ui.open_popup` instead of adding it to the tree.
+A menu that floats above everything else. Open it with `ui.open_popup` or `ui.attach_popup` instead of adding it to the tree.
 
 | Setting | Type | Default |
 | --- | --- | --- |
 | `current` | optional `usize`, highlighted when it opens | `None` |
 
-- **Create:** `PopupMenu::new(["Rename", "Delete"])`. The rows can't be changed later.
+- **Create:** `PopupMenu::new(["Rename", "Delete"])`. `ui[menu].set_items(...)` replaces all rows and keeps the highlighted one if there is still a row with that text. `ui[menu].get_items()` returns them.
 - **Signal:** `ITEM_SELECTED`, with the index. The menu then closes and is removed, so connect again each time you open one.
 - **Keys:** arrows, Page Up, Page Down, Home and End move, Enter or Space picks, Escape closes.
 
@@ -377,6 +377,29 @@ fn build(ui: &mut Ui, parent: NodeId) {
             0 => println!("Rename"),
             _ => println!("Delete"),
         });
+    });
+}
+```
+
+`ui.attach_popup(owner, node)` opens a popup right under its owner and leaves focus where it is, which suits suggestions under a text field. Typing goes on, and the rest of the window can still be used.
+
+- **Keys:** Up, Down, Page Up, Page Down, Enter and Escape go to the popup first, and on to the field if the popup does not use them. So Enter still submits the field while no row is highlighted.
+- **Closing:** Escape, a click elsewhere or focus moving away close it. That click also does its normal job. Attaching something else to the same owner replaces it.
+- **Other nodes:** any widget can be attached. It decides what its keys do and stays open when it is clicked.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let search = ui.add(parent, LineEdit::new("").placeholder("Search"));
+    ui.connect(search, LineEdit::TEXT_CHANGED, move |ui, text| {
+        let names = ["Apple", "Apricot", "Banana"];
+        let found: Vec<_> = names.into_iter().filter(|n| n.to_lowercase().starts_with(&text)).collect();
+        if text.is_empty() || found.is_empty() {
+            return ui.close_popups();
+        }
+        let menu = ui.attach_popup(search, PopupMenu::new(found.clone()));
+        ui.connect(menu, PopupMenu::ITEM_SELECTED, move |ui, i| ui[search].set_text(found[i]));
     });
 }
 ```

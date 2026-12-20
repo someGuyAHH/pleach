@@ -216,7 +216,8 @@ impl Widget for ItemList {
     }
 }
 
-/// A menu to open with [`Cx::popup`] or [`Ui::open_popup`](crate::Ui::open_popup). It closes after a choice.
+/// A menu to open with [`Cx::popup`] or [`Ui::open_popup`](crate::Ui::open_popup), or suggestions to
+/// put under a field with [`Ui::attach_popup`](crate::Ui::attach_popup). It closes after a choice.
 #[derive(Clone, Debug, Default)]
 pub struct PopupMenu {
     rows: Rows,
@@ -231,6 +232,18 @@ impl PopupMenu {
     pub fn new<T: Into<String>>(items: impl IntoIterator<Item = T>) -> Self {
         let rows = Rows { items: items.into_iter().map(Into::into).collect(), ..Rows::default() };
         PopupMenu { rows, ..Self::default() }
+    }
+
+    /// Replaces all rows. The highlighted row stays so if there is still one with the same text.
+    pub fn set_items<T: Into<String>>(&mut self, items: impl IntoIterator<Item = T>) {
+        let old = std::mem::replace(&mut self.rows.items, items.into_iter().map(Into::into).collect());
+        let text = self.current.and_then(|i| old.get(i));
+        self.current = text.and_then(|t| self.rows.items.iter().position(|i| i == t));
+        self.rows.hot = None;
+    }
+
+    pub fn get_items(&self) -> &[String] {
+        &self.rows.items
     }
 
     settings! {
@@ -289,7 +302,7 @@ impl Widget for PopupMenu {
                 if let Some(i) = self.current {
                     self.pick(cx, i);
                 }
-                true
+                self.current.is_some()
             }
             Event::Key(k) => {
                 let page = (view.h / Rows::height(cx)) as usize;
