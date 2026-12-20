@@ -62,7 +62,11 @@ pub mod prelude {
     pub use crate::{scene, *};
 }
 
-/// Compiles the code in the README, so that it stays correct.
+/// Compiles the code in the README and the node reference, so that it stays correct.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct Readme;
+
+#[cfg(doctest)]
+#[doc = include_str!("../docs/nodes.md")]
+struct NodeReference;

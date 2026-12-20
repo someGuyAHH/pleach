@@ -1,0 +1,785 @@
+# Node reference
+
+Every built-in node: what it's for, its settings, its signals and how people use it. The [README](../README.md) covers the library as a whole, including themes, state, timers and writing your own widgets.
+
+To see them all working, run `cargo run --example preview`.
+
+| Input | Display | Containers |
+| --- | --- | --- |
+| [Button](#button) | [Label](#label) | [Control](#control) |
+| [CheckBox](#checkbox) | [ProgressBar](#progressbar) | [HBoxContainer](#hboxcontainer) |
+| [Switch](#switch) | [TextureRect](#texturerect) | [VBoxContainer](#vboxcontainer) |
+| [OptionButton](#optionbutton) | [ColorRect](#colorrect) | [GridContainer](#gridcontainer) |
+| [LineEdit](#lineedit) | [HSeparator](#hseparator) | [MarginContainer](#margincontainer) |
+| [TextEdit](#textedit) | [VSeparator](#vseparator) | [PanelContainer](#panelcontainer) |
+| [SpinBox](#spinbox) | | [CenterContainer](#centercontainer) |
+| [HSlider](#hslider) | | [HSplitContainer](#hsplitcontainer) |
+| [VSlider](#vslider) | | [VSplitContainer](#vsplitcontainer) |
+| [ItemList](#itemlist) | | [ScrollContainer](#scrollcontainer) |
+| [PopupMenu](#popupmenu) | | [TabContainer](#tabcontainer) |
+
+## Using any node
+
+### Settings
+
+Unless an entry says otherwise, a setting called `text` comes with three methods:
+
+| Method | Use |
+| --- | --- |
+| `.text(value)` | While building, chained |
+| `ui[node].set_text(value)` | Later |
+| `ui[node].get_text()` | To read it |
+
+Inside `scene!`, write the setting as a field: `Button { text: "Save" }`. A scene starts from the widget's default, not from its `new`. Where the two differ, the entry says so.
+
+Settings listed as optional accept the plain value or `None`, so both `.gap(4.0)` and `.gap(None)` work.
+
+### Settings every node has
+
+Chain these after the widget's own settings, or use them as fields in `scene!`. To change one later, use `ui.props_mut(node)`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `name` | empty | For `ui.get` and `ui.find`, and the title of a tab |
+| `visible` | `true` | Hidden nodes take no space. Also `ui.show` and `ui.hide` |
+| `disabled` | `false` | Fades the node and everything in it, and ignores the user. Also `ui.set_disabled` |
+| `h`, `v` | `Align::Fill` | Position in its slot: `Fill`, `Start`, `Center`, `End` |
+| `h_expand`, `v_expand` | `false` | Take a share of the spare room |
+| `stretch_ratio` | `1.0` | Size of that share, next to other expanding siblings |
+| `min_size` | zero | Lower limit, as `(width, height)` |
+| `anchor` | `TopLeft`, `0.0` | Place inside a [Control](#control). Chained, it also takes the margin: `.anchor(Anchor::Center, 0.0)`. In `scene!`, the margin is a separate field, `anchor_margin` |
+| `variation` | empty | A named look from the theme |
+| `tooltip` | empty | Text shown when the pointer rests on the node |
+| `style` | no changes | A `StyleOverride` for this node only |
+
+The pointer passes straight through labels, pictures, separators, progress bars and most containers, so a tooltip on one of those never shows for that node itself. A tooltip on a container does show while the pointer is over a button or other input inside it.
+
+### Signals
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let mute = ui.add(parent, CheckBox::new("Mute"));
+    ui.connect(mute, CheckBox::TOGGLED, |_, on| println!("{on}"));
+}
+```
+
+Signals are sent when the **user** does something. Calling `set_...` never sends one. `ui.connect` returns a `Connection`, which `ui.disconnect` accepts.
+
+| Node | Signal | Value | Sent when |
+| --- | --- | --- | --- |
+| Button | `PRESSED` | `()` | Clicked |
+| CheckBox, Switch | `TOGGLED` | `bool` | Turned on or off |
+| OptionButton | `ITEM_SELECTED` | `usize` | A choice is picked, even the current one |
+| LineEdit | `TEXT_CHANGED` | `String` | Every edit |
+| LineEdit | `SUBMITTED` | `String` | Enter |
+| TextEdit | `TEXT_CHANGED` | `String` | Every edit |
+| SpinBox | `VALUE_CHANGED` | `f32` | Stepped, or a typed number is confirmed |
+| HSlider, VSlider | `VALUE_CHANGED` | `f32` | Each new value, also during a drag |
+| ItemList | `ITEM_SELECTED` | `usize` | Another row is selected |
+| ItemList | `ITEM_ACTIVATED` | `usize` | Double click or Enter |
+| PopupMenu | `ITEM_SELECTED` | `usize` | A row is picked |
+| HSplitContainer, VSplitContainer | `DRAGGED` | `f32` | Each move of the handle |
+| TabContainer | `TAB_CHANGED` | `usize` | Another tab is opened |
+
+All indexes start at 0.
+
+### Keyboard
+
+Tab and Shift+Tab move between input nodes and tab rows. Keys listed below work while the node has focus. `ui.focus(node)` moves focus from code.
+
+## Input
+
+### Button
+
+Runs something when clicked.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `text` | `String` | empty |
+
+- **Create:** `Button::new("Save")`
+- **Signal:** `PRESSED`, when the mouse button is released over it.
+- **Keys:** Enter or Space.
+- **Variations:** `primary` for the main action, `flat` for a quiet one.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let save = ui.add(parent, Button::new("Save").variation("primary").tooltip("Write the file"));
+    ui.connect(save, Button::PRESSED, move |ui, _| {
+        ui[save].set_text("Saved");
+        ui.set_disabled(save, true);
+    });
+}
+```
+
+### CheckBox
+
+A box with a tick and a label. Good for options that take effect later, such as in a form.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `text` | `String` | empty |
+| `on` | `bool` | `false` |
+
+- **Create:** `CheckBox::new("Generate mipmaps")`
+- **Signal:** `TOGGLED`, with the new value.
+- **Keys:** Enter or Space. Clicking the label works too.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let advanced = ui.add(parent, CheckBox::new("Advanced").on(true));
+    let extra = ui.add(parent, Label::new("More settings"));
+    ui.connect(advanced, CheckBox::TOGGLED, move |ui, on| {
+        if on { ui.show(extra) } else { ui.hide(extra) }
+    });
+}
+```
+
+### Switch
+
+Exactly like [CheckBox](#checkbox), drawn as a sliding switch. Good for things that turn on right away.
+
+- **Create:** `Switch::new("Wi-Fi")`
+- **Signal:** `Switch::TOGGLED`
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let dark = ui.add(parent, Switch::new("Dark mode"));
+    ui.connect(dark, Switch::TOGGLED, |ui, on| {
+        let mode = if on { ColorMode::Dark } else { ColorMode::Light };
+        ui.set_theme(Theme::ledger().mode(mode));
+    });
+}
+```
+
+### OptionButton
+
+Shows the current choice and opens a menu with the others.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `items` | list of strings | empty |
+| `selected` | optional `usize` | `None` |
+
+- **Create:** `OptionButton::new(["Linear", "Nearest"])`. This selects the first item. In `scene!`, set `selected: 0` yourself.
+- **Read:** `selected_text()` gives the chosen text as `Option<&str>`. `get_selected()` returns a reference: `*ui[node].get_selected()`.
+- **Signal:** `ITEM_SELECTED`, with the index.
+- **Keys:** Enter, Space, Up or Down open the menu. See [PopupMenu](#popupmenu) for the keys inside it.
+
+`set_items` keeps the selected index as it is, so set `selected` again if the new list is different.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let size = ui.add(parent, OptionButton::new(["Small", "Medium", "Large"]).selected(1));
+    ui.connect(size, OptionButton::ITEM_SELECTED, move |ui, i| {
+        println!("{i}: {:?}", ui[size].selected_text());
+    });
+}
+```
+
+### LineEdit
+
+One line of text.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `text` | `String` | empty |
+| `placeholder` | `String`, shown while empty | empty |
+| `read_only` | `bool`, can still be selected and copied | `false` |
+
+- **Create:** `LineEdit::new("Untitled")`
+- **Signals:** `TEXT_CHANGED` after every edit, `SUBMITTED` on Enter. Both carry the full text.
+- **Also:** `select_all()`. Setting the text clears the undo history, and turns line breaks into spaces.
+- **Keys:** the usual editing keys, with Ctrl+A, C, X, V, Z and Y. Ctrl+Shift+Z also redoes. Ctrl with an arrow, Backspace or Delete works a word at a time.
+- **Mouse:** double click selects a word, triple click everything.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let task = ui.add(parent, LineEdit::default().placeholder("New task"));
+    let tasks = ui.add(parent, VBoxContainer::new());
+    ui.connect(task, LineEdit::SUBMITTED, move |ui, text| {
+        ui.add(tasks, CheckBox::new(text));
+        ui[task].set_text("");
+    });
+}
+```
+
+### TextEdit
+
+Several lines of text, wrapped at its width, with a scroll bar when needed.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `text` | `String` | empty |
+| `placeholder` | `String`, shown while empty | empty |
+| `read_only` | `bool`, can still be selected and copied | `false` |
+
+- **Create:** `TextEdit::new("First line\nSecond line")`
+- **Signal:** `TEXT_CHANGED`, with the full text. There is no `SUBMITTED`, since Enter starts a new line.
+- **Also:** setting the text clears the undo history and scrolls to the top.
+- **Keys:** as in [LineEdit](#lineedit), plus Up, Down, Page Up and Page Down. Home and End go to the ends of the line, and with Ctrl to the ends of the text. Tab moves to the next node.
+- **Mouse:** double click selects a word, triple click a line.
+
+It asks for three lines of height, so give it `v_expand` or a `min_size`.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let notes = ui.add(parent, TextEdit::default().placeholder("Notes").v_expand(true));
+    let count = ui.add(parent, Label::new("0 characters"));
+    ui.connect(notes, TextEdit::TEXT_CHANGED, move |ui, text| {
+        ui[count].set_text(format!("{} characters", text.chars().count()));
+    });
+}
+```
+
+### SpinBox
+
+A number to type or step.
+
+| Setting | Type | Default | Later |
+| --- | --- | --- | --- |
+| `value` | `f32` | `0.0` | `set_value`, `get_value` |
+| `min`, `max` | `f32` | `0.0`, `100.0` | `set_limits(min, max)` |
+| `step` | `f32`, `0.0` allows any value | `1.0` | only while building |
+
+- **Create:** `SpinBox::new(min, max, value)`
+- **Signal:** `VALUE_CHANGED`, when the user steps, or finishes typing with Enter or by leaving the field. It isn't sent while typing.
+- **Keys:** Up and Down step, Enter confirms.
+- **Mouse:** hold a button to keep stepping.
+
+Values are kept within the limits and rounded to a step, counted from `min`. The step also decides how many decimals are shown. Text that isn't a number is replaced by the old value.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let width = ui.add(parent, SpinBox::new(0.0, 10.0, 2.5).step(0.5));
+    ui.connect(width, SpinBox::VALUE_CHANGED, |_, v| println!("{v} m"));
+}
+```
+
+### HSlider
+
+A handle on a horizontal track, for picking a number by feel. It shows no number, so pair it with a label if the value matters.
+
+| Setting | Type | Default | Later |
+| --- | --- | --- | --- |
+| `value` | `f32` | `0.0` | `set_value`, `get_value` |
+| `min`, `max` | `f32` | `0.0`, `100.0` | `set_limits(min, max)` |
+| `step` | `f32`, `0.0` allows any value | `1.0` | only while building |
+
+- **Create:** `HSlider::new(min, max, value)`
+- **Signal:** `VALUE_CHANGED`, for each new value during a drag.
+- **Keys:** arrows move one step, Page Up and Page Down a tenth of the range, Home and End go to the limits.
+
+For a range such as 0 to 1, set `step`. With the default of 1 there are only two positions.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let row = ui.add(parent, HBoxContainer::new());
+    let volume = ui.add(row, HSlider::new(0.0, 1.0, 0.5).step(0.01).h_expand(true));
+    let shown = ui.add(row, Label::new("50%"));
+    ui.connect(volume, HSlider::VALUE_CHANGED, move |ui, v| {
+        ui[shown].set_text(format!("{:.0}%", v * 100.0));
+    });
+}
+```
+
+### VSlider
+
+[HSlider](#hslider) standing up, with the largest value at the top. Settings and keys are the same.
+
+- **Create:** `VSlider::new(min, max, value)`
+- **Signal:** `VSlider::VALUE_CHANGED`
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let bands = ui.add(parent, HBoxContainer::new());
+    for hz in [60, 400, 2400] {
+        let band = ui.add(bands, VSlider::new(-12.0, 12.0, 0.0).min_size((30.0, 160.0)));
+        ui.connect(band, VSlider::VALUE_CHANGED, move |_, db| println!("{hz} Hz: {db} dB"));
+    }
+}
+```
+
+### ItemList
+
+A scrolling list of text rows with one selected.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `items` | list of strings | empty |
+| `selected` | optional `usize` | `None` |
+
+- **Create:** `ItemList::new(["brick.png", "oak.png"])`. Nothing is selected at first.
+- **Signals:** `ITEM_SELECTED` when another row is selected, `ITEM_ACTIVATED` on a double click or Enter. Both carry the index.
+- **Keys:** Up, Down, Page Up, Page Down, Home and End move the selection.
+
+`set_items` keeps the selected index if it still exists, even if another text is there now. `set_selected` scrolls the row into view. To add or remove one row, change your own list and call `set_items` again.
+
+It asks for three rows of height, so give it `v_expand` or a `min_size`.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let files = ui.add(parent, ItemList::new(["brick.png", "oak.png"]).selected(0).v_expand(true));
+    ui.connect(files, ItemList::ITEM_SELECTED, move |ui, i| println!("Show {}", ui[files].get_items()[i]));
+    ui.connect(files, ItemList::ITEM_ACTIVATED, move |ui, i| println!("Open {}", ui[files].get_items()[i]));
+}
+```
+
+### PopupMenu
+
+A menu that floats above everything else. Open it with `ui.open_popup` instead of adding it to the tree.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `current` | optional `usize`, highlighted when it opens | `None` |
+
+- **Create:** `PopupMenu::new(["Rename", "Delete"])`. The rows can't be changed later.
+- **Signal:** `ITEM_SELECTED`, with the index. The menu then closes and is removed, so connect again each time you open one.
+- **Keys:** arrows, Page Up, Page Down, Home and End move, Enter or Space picks, Escape closes.
+
+`open_popup` takes the node that owns the menu, the rectangle to open next to, and the menu. A click outside closes it, and so does removing the owner. Other nodes can be popups too, for example a `PanelContainer` with a small form. Close those with `ui.close_popup(popup)`.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let more = ui.add(parent, Button::new("More"));
+    ui.connect(more, Button::PRESSED, move |ui, _| {
+        let menu = ui.open_popup(more, ui.rect(more), PopupMenu::new(["Rename", "Delete"]));
+        ui.connect(menu, PopupMenu::ITEM_SELECTED, |_, i| match i {
+            0 => println!("Rename"),
+            _ => println!("Delete"),
+        });
+    });
+}
+```
+
+## Display
+
+These show something and send no signals. The pointer passes through them.
+
+### Label
+
+Text the user can't edit or select.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `text` | `String`, may contain line breaks | empty |
+| `autowrap` | `bool`, breaks long text into lines | `false` |
+| `align` | `Align`, where each line sits | `Align::Fill`, same as `Start` |
+
+- **Create:** `Label::new("Ready")`
+- **Variations:** `heading` is larger and bold, `muted` is quieter.
+
+Without `autowrap`, a label is always as wide as its text, and so is the window around it. Turn it on for sentences. `align` moves the text inside the label, while `h` moves the label inside its slot.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    ui.add(parent, Label::new("Import textures").variation("heading"));
+    ui.add(parent, Label::new("Large files are scaled down to fit the limit below.").autowrap(true).variation("muted"));
+}
+```
+
+### ProgressBar
+
+Shows how far something has come.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `value` | `f32` | `0.0` |
+| `max` | `f32` | `100.0` |
+
+- **Create:** `ProgressBar::new(value, max)`
+
+The bar starts at 0 and stays within its frame if `value` is out of range. It shows no number.
+
+```rust
+use std::time::Duration;
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let bar = ui.add(parent, ProgressBar::new(0.0, 20.0));
+    ui.every(Duration::from_millis(100), move |ui| {
+        let done = ui[bar].get_value() + 1.0;
+        ui[bar].set_value(done);
+        done < 20.0
+    });
+}
+```
+
+### TextureRect
+
+Shows a picture.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `texture` | optional `Texture` | `None` |
+| `fit` | `ImageFit` | `ImageFit::Cover` |
+
+- **Create:** `TextureRect::new(texture)`
+- **Load a picture:** `Texture::load(path)`, `Texture::from_png(bytes)` or `Texture::from_rgba(width, height, bytes)`. Files must be PNG. Add `.pixelated()` to keep pixel art sharp.
+
+| `ImageFit` | Result |
+| --- | --- |
+| `Cover` | Fills the rectangle and cuts off what sticks out |
+| `Contain` | Shows the whole picture, with space around it |
+| `Stretch` | Fills the rectangle and distorts the picture |
+
+It asks for no room by itself, so **without a `min_size` or `expand` it can be invisible**.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) -> pleach::Result {
+    let picture = Texture::load("icon.png")?.pixelated();
+    ui.add(parent, TextureRect::new(picture).fit(ImageFit::Contain).min_size((128.0, 128.0)));
+    Ok(())
+}
+```
+
+### ColorRect
+
+A plain block of colour.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `color` | `Color` | transparent |
+
+- **Create:** `ColorRect::new(Color::hex(0xe93939))`. `Color::rgb` and `Color::rgba` work too.
+
+Like [TextureRect](#texturerect), it needs a `min_size` or `expand` to be seen.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let swatch = ui.add(parent, ColorRect::new(Color::rgb(40, 120, 90)).min_size((48.0, 48.0)));
+    let red = ui.add(parent, Button::new("Red"));
+    ui.connect(red, Button::PRESSED, move |ui, _| ui[swatch].set_color(Color::hex(0xe93939)));
+}
+```
+
+### HSeparator
+
+A horizontal line between things stacked in a [VBoxContainer](#vboxcontainer). It has no settings of its own.
+
+- **Create:** `HSeparator::default()`, or `HSeparator {}` in `scene!`.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    ui.add(parent, scene! {
+        VBoxContainer {
+            Label { text: "Account" }
+            HSeparator {}
+            Label { text: "Appearance" }
+        }
+    });
+}
+```
+
+### VSeparator
+
+A vertical line between things in an [HBoxContainer](#hboxcontainer). It has no settings of its own.
+
+- **Create:** `VSeparator::default()`, or `VSeparator {}` in `scene!`.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    ui.add(parent, scene! {
+        HBoxContainer {
+            Button { text: "Undo", variation: "flat" }
+            VSeparator {}
+            Button { text: "Export", variation: "flat" }
+        }
+    });
+}
+```
+
+## Containers
+
+A container decides where its children go. Children say how they want to sit with `h`, `v`, `h_expand` and `v_expand`.
+
+### Control
+
+A plain node whose children sit where their `anchor` says. Use it for overlays, such as a game's interface, or empty as a spacer. It has no settings of its own.
+
+- **Create:** `Control`
+
+Children can overlap, and later ones are in front. A `Control` doesn't grow to fit them, so let it expand or give it a `min_size`.
+
+| Anchors | Place |
+| --- | --- |
+| `TopLeft`, `CenterTop`, `TopRight` | Along the top |
+| `CenterLeft`, `Center`, `CenterRight` | Along the middle |
+| `BottomLeft`, `CenterBottom`, `BottomRight` | Along the bottom |
+| `TopWide`, `HCenterWide`, `BottomWide` | Full width, at the top, middle or bottom |
+| `LeftWide`, `VCenterWide`, `RightWide` | Full height, at the left, middle or right |
+| `FullRect` | Everywhere |
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let overlay = ui.add(parent, Control.h_expand(true).v_expand(true));
+    ui.add(overlay, Label::new("Score: 0").anchor(Anchor::TopRight, 16.0));
+    ui.add(overlay, Button::new("Pause").anchor(Anchor::BottomLeft, 16.0));
+
+    // As a spacer: pushes "Help" to the right.
+    let bar = ui.add(parent, HBoxContainer::new());
+    ui.add(bar, Button::new("File"));
+    ui.add(bar, Control.h_expand(true));
+    ui.add(bar, Button::new("Help"));
+}
+```
+
+### HBoxContainer
+
+Children side by side.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `gap` | optional `f32`, space between children | from the theme |
+| `align` | `Align`, where the children gather when none expands | `Align::Fill`, same as `Start` |
+
+- **Create:** `HBoxContainer::new()`
+
+Children are as wide as they need to be, and those with `h_expand` share the rest. They fill the height unless you set `v`.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    ui.add(parent, scene! {
+        HBoxContainer {
+            align: Align::End,
+            Button { name: "Cancel", text: "Cancel" }
+            Button { name: "Save", text: "Save", variation: "primary" }
+        }
+    });
+}
+```
+
+### VBoxContainer
+
+Children stacked from top to bottom. It has the same settings as [HBoxContainer](#hboxcontainer), but here `v_expand` shares out the room and children fill the width.
+
+- **Create:** `VBoxContainer::new()`
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let column = ui.add(parent, VBoxContainer::new().gap(4.0));
+    ui.add(column, Label::new("Notes"));
+    ui.add(column, TextEdit::new("").v_expand(true));
+    ui.add(column, Button::new("Save").h(Align::End));
+}
+```
+
+### GridContainer
+
+Children in rows of a fixed length, filled from left to right.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `columns` | `usize` | `1` |
+| `gap` | optional `f32`, space between cells | from the theme |
+
+- **Create:** `GridContainer::new(2)`
+
+Each column is as wide as its widest child. If one child expands, its whole column or row does. Hidden children are skipped, so the ones after them move up. Use an empty [Control](#control) to leave a cell blank.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    ui.add(parent, scene! {
+        GridContainer {
+            columns: 2,
+            Label { text: "Name" }
+            LineEdit { name: "Name", h_expand: true }
+            Label { text: "Size" }
+            SpinBox { name: "Size", max: 4096.0, value: 1024.0 }
+        }
+    });
+}
+```
+
+### MarginContainer
+
+Keeps the same space on all four sides of its child.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `margin` | `f32` | `12.0` |
+
+- **Create:** `MarginContainer::new(16.0)`
+
+The window has no margin of its own, so this is often the first node you add. Give it one child. Several would lie on top of each other.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui) {
+    let root = ui.root();
+    let margin = ui.add(root, MarginContainer::new(16.0));
+    ui.add(margin, VBoxContainer::new());
+}
+```
+
+### PanelContainer
+
+Draws a raised surface behind its child.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `padding` | optional `f32`, space inside the edge | from the theme |
+
+- **Create:** `PanelContainer::new()`
+
+Give it one child. Unlike most containers, it stops the pointer, so a click on a panel doesn't reach what's behind it.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let panel = ui.add(parent, PanelContainer::new().padding(20.0));
+    ui.add(panel, Label::new("Nothing selected"));
+}
+```
+
+### CenterContainer
+
+Keeps its child at its smallest size, in the middle. It has no settings of its own.
+
+- **Create:** `CenterContainer`
+
+The child's `h`, `v` and `expand` settings have no effect here. Use `min_size` to make it larger.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let center = ui.add(parent, CenterContainer.v_expand(true));
+    ui.add(center, Button::new("Open a project"));
+}
+```
+
+### HSplitContainer
+
+Two children side by side, with a handle between them to drag.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `split` | `f32`, width of the first child | `0.0`, as small as it can be |
+
+- **Create:** `HSplitContainer::new(220.0)`
+- **Signal:** `DRAGGED`, with the position of the handle during a drag. It can be past what the children allow. Once the user lets go, `get_split()` is the real width.
+
+Both children always keep their smallest size. When the window grows, the second child gets the extra room. Add exactly two children, since any more are not shown.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let split = ui.add(parent, HSplitContainer::new(220.0).v_expand(true));
+    ui.add(split, ItemList::new(["One", "Two"]));
+    ui.add(split, TextEdit::new(""));
+}
+```
+
+### VSplitContainer
+
+[HSplitContainer](#hsplitcontainer) with one child above the other. `split` is the height of the top one.
+
+- **Create:** `VSplitContainer::new(300.0)`
+- **Signal:** `VSplitContainer::DRAGGED`
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let split = ui.add(parent, VSplitContainer::new(300.0).v_expand(true));
+    ui.add(split, TextEdit::new("The document"));
+    ui.add(split, ItemList::new(["Messages go here"]));
+}
+```
+
+### ScrollContainer
+
+Lets its child be taller than itself and scrolls it up and down.
+
+- **Create:** `ScrollContainer::new()`
+- **Read:** `offset()` is the distance from the top, in pixels.
+- **Scroll from code:** `scroll_to(offset)`, or `ui.reveal(node)` to bring something inside it into view.
+
+It only asks for 40 pixels of height, so give it `v_expand` or a `min_size`. It doesn't scroll sideways: it is always at least as wide as its child needs. Put several things in a [VBoxContainer](#vboxcontainer) first, since it takes one child.
+
+[ItemList](#itemlist) and [TextEdit](#textedit) scroll by themselves and don't need one.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let scroll = ui.add(parent, ScrollContainer::new().v_expand(true));
+    let rows = ui.add(scroll, VBoxContainer::new());
+    for i in 1..=50 {
+        ui.add(rows, CheckBox::new(format!("Item {i}")));
+    }
+    let top = ui.add(parent, Button::new("Back to the top"));
+    ui.connect(top, Button::PRESSED, move |ui, _| ui[scroll].scroll_to(0.0));
+}
+```
+
+### TabContainer
+
+Shows one child at a time, with a row of tabs to pick from. Each tab's title is its child's `name`.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `current` | `usize` | `0` |
+
+- **Create:** `TabContainer::new()`
+- **Signal:** `TAB_CHANGED`, with the index of the new tab.
+- **Keys:** Left and Right, while the tab row has focus.
+
+Hiding a child hides its tab as well, and the index only counts visible children. The container is sized for the open tab, so give it a `min_size` if the window shouldn't grow when switching.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let tabs = ui.add(parent, TabContainer::new().v_expand(true));
+    ui.add(tabs, TextEdit::new("").name("Notes"));
+    ui.add(tabs, ItemList::new(["One", "Two"]).name("History"));
+    ui.connect(tabs, TabContainer::TAB_CHANGED, |_, i| println!("Tab {i}"));
+}
+```

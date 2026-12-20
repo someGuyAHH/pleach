@@ -414,3 +414,11 @@ fn text_of_button(t: &Harness, p: NodeId, name: &str) -> String {
     let b: Handle<Button> = t.ui.get(p, name);
     t.ui[b].get_text().clone()
 }
+
+#[test]
+fn every_node_is_in_the_reference() {
+    let reference = include_str!("../docs/nodes.md");
+    for p in preview::PAGES {
+        assert!(reference.contains(&format!("\n### {}\n", p.name)), "docs/nodes.md has no section on {}", p.name);
+    }
+}
