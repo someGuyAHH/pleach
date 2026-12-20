@@ -2,11 +2,11 @@
 
 use crate::{
     cx::Cx,
-    draw::Painter,
+    draw::{Icon, Painter},
     geom::{Color, Rect, Vec2, vec2},
     layout::Align,
     signal::Signal,
-    theme::{Part, State},
+    theme::{Part, State, Style},
     ui::Ui,
     widget::{Cursor, Event, Handle, Key, MouseButton, Widget},
     widgets::{PopupMenu, activates, settings},
@@ -29,10 +29,18 @@ fn click(down: &mut bool, cx: &mut Cx, e: &Event) -> (bool, bool) {
     }
 }
 
+const ICON_GAP: f32 = 7.0;
+
+/// How large an icon is next to text in this style.
+pub(super) fn icon_size(s: &Style) -> f32 {
+    (s.font_size * 1.25).round()
+}
+
 /// Runs something when clicked. Variations: `primary`, `flat`.
 #[derive(Clone, Debug, Default)]
 pub struct Button {
     text: String,
+    icon: Option<Icon>,
     down: bool,
 }
 
@@ -40,10 +48,24 @@ impl Button {
     pub const PRESSED: Signal<Button, ()> = Signal::new("pressed");
 
     pub fn new(text: impl Into<String>) -> Self {
-        Button { text: text.into(), down: false }
+        Button { text: text.into(), icon: None, down: false }
     }
 
     settings! { into text: String, set_text, get_text; }
+
+    /// Drawn before the text, in the same colour. Without a text, it makes the button square.
+    pub fn icon(mut self, v: impl Into<Option<Icon>>) -> Self {
+        self.set_icon(v);
+        self
+    }
+
+    pub fn set_icon(&mut self, v: impl Into<Option<Icon>>) {
+        self.icon = v.into();
+    }
+
+    pub fn get_icon(&self) -> Option<Icon> {
+        self.icon
+    }
 }
 
 impl Widget for Button {
@@ -51,7 +73,12 @@ impl Widget for Button {
         // Always measured in bold, so changing the variation does not move its neighbours.
         let s = crate::Style { bold: true, ..cx.style(Part::Button, State::default()) };
         let (text, t) = (cx.shape(&self.text, &s, None).size(), cx.theme());
-        vec2(text.x + 26.0 + t.border * 2.0, t.control_height.max(text.y))
+        let h = t.control_height.max(text.y);
+        match self.icon {
+            Some(_) if self.text.is_empty() => vec2(h, h),
+            Some(_) => vec2(text.x + icon_size(&s) + ICON_GAP + 22.0 + t.border * 2.0, h),
+            None => vec2(text.x + 26.0 + t.border * 2.0, h),
+        }
     }
 
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
@@ -59,7 +86,18 @@ impl Widget for Button {
         let s = cx.style(Part::Button, State { pressed: self.down && st.hovered, ..st });
         let s = cx.smooth_style("body", s);
         p.style(cx.rect(), &s);
-        cx.draw_text(p, &self.text, cx.rect().inset_xy(4.0, 0.0), &s, Align::Center);
+        let mut r = cx.rect().inset_xy(4.0, 0.0);
+        if let Some(icon) = self.icon {
+            let size = icon_size(&s);
+            let text = if self.text.is_empty() { 0.0 } else { cx.shape(&self.text, &s, None).size().x + ICON_GAP };
+            let x = r.x + ((r.w - size - text) / 2.0).max(0.0);
+            p.icon(Rect::new(x, r.y, size.min(r.w), r.h), icon, s.text);
+            // The text follows the icon, so that they stay in the middle together.
+            let start = x + size + ICON_GAP;
+            r = Rect { x: start, w: (r.right() - start).max(0.0), ..r };
+            return cx.draw_text(p, &self.text, r, &s, Align::Start);
+        }
+        cx.draw_text(p, &self.text, r, &s, Align::Center);
     }
 
     fn event(&mut self, cx: &mut Cx, e: &Event) -> bool {

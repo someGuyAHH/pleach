@@ -191,3 +191,19 @@ fn a_label_with_an_ellipsis_gives_way() {
     t.ui[label].set_text(title);
     assert!(t.ui.min_size().x > 200.0);
 }
+
+#[test]
+fn buttons_make_room_for_an_icon() {
+    const PLAY: Icon = Icon::path("M8 5v14l11-7z", 24.0);
+    let mut t = Harness::new(300.0, 100.0);
+    let root = t.ui.root();
+    let row = t.ui.add(root, HBoxContainer::new().v(Align::Start));
+    let (plain, both) = (t.ui.add(row, Button::new("Play")), t.ui.add(row, Button::new("Play").icon(PLAY)));
+    let alone = t.ui.add(row, Button::new("").icon(PLAY));
+    assert!(t.rect(both).w > t.rect(plain).w + 12.0);
+    let r = t.rect(alone);
+    assert_eq!((r.w, r.h), (t.rect(plain).h, t.rect(plain).h), "an icon alone makes a square");
+    t.ui[alone].set_icon(None);
+    t.ui[both].set_icon(None);
+    assert_eq!(t.rect(both).w, t.rect(plain).w);
+}

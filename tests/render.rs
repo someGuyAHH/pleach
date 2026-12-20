@@ -54,6 +54,7 @@ fn rendering() {
     looks_nest_and_clip(&mut gpu);
     a_scaled_letter_keeps_its_shape(&mut gpu);
     a_dialog_dims_only_what_is_behind(&mut gpu);
+    icons_fill_their_outline(&mut gpu);
     examples(&mut gpu);
 }
 
@@ -235,6 +236,32 @@ fn a_scaled_letter_keeps_its_shape(gpu: &mut Headless) {
     let two = bounds(&gpu.capture(&mut t.ui).unwrap());
     assert!((two.0 / one.0 - 2.0).abs() < 0.1 && (two.1 / one.1 - 2.0).abs() < 0.17, "{one:?} {two:?}");
     assert!((two.2 / one.2 - 4.0).abs() < 1.0, "{one:?} {two:?}");
+}
+
+fn icons_fill_their_outline(gpu: &mut Headless) {
+    // The left half of the box, with a hole that runs the other way around.
+    const HALF: Icon = Icon::path("M0 0h5v10h-5z M1 1v3h3v-3z", 10.0);
+    for (scale, look) in [(1.0, 1.0), (2.0, 1.0), (1.0, 2.0)] {
+        let mut t = Harness::new(40.0, 40.0);
+        t.ui.resize(vec2(40.0, 40.0), scale);
+        let root = t.ui.root();
+        let icon = t.ui.add(root, IconRect::new(HALF).h(Align::Center).v(Align::Center));
+        t.ui.props_mut(icon).style.text = Some(RED);
+        // Icons are a quarter larger than the text.
+        t.ui.props_mut(icon).style.font_size = Some(8.0);
+        t.ui.set_look(icon, Look { scale: look, ..Look::default() });
+        let img = gpu.capture(&mut t.ui).unwrap();
+        let k = scale * look;
+        let at = |x: f32, y: f32| {
+            let middle = 20.0 * scale;
+            pixel(&img, (middle + (x - 5.0) * k) as u32, (middle + (y - 5.0) * k) as u32)
+        };
+        for (x, y, c) in [(2.5, 7.5, RED), (2.5, 2.5, PANEL), (7.5, 5.0, PANEL), (-1.0, 5.0, PANEL)] {
+            assert!(close(at(x, y), c), "{:?} at {x}, {y}, times {scale} and {look}", at(x, y));
+        }
+        // Stretching makes the outermost pixels soft.
+        assert!(look != 1.0 || at(0.5, 9.5) == RED);
+    }
 }
 
 fn a_dialog_dims_only_what_is_behind(gpu: &mut Headless) {

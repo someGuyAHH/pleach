@@ -15,7 +15,7 @@ use cosmic_text::{CacheKey, SwashCache, SwashContent};
 use glow::HasContext;
 
 use crate::{
-    draw::{DrawList, Shape, Texture, TextureData},
+    draw::{DrawList, Icon, Shape, Texture, TextureData},
     geom::{Color, Rect, Vec2},
     render::{
         atlas::Shelves,
@@ -159,6 +159,8 @@ pub struct GlRenderer {
     atlas_size: u32,
     shelves: Shelves,
     glyphs: HashMap<CacheKey, Option<Glyph>>,
+    /// Where icons sit in the atlas, by path, the area it is drawn in, and size in pixels.
+    icons: HashMap<(&'static str, u32, u32), [f32; 4]>,
     swash: SwashCache,
     fonts: u64,
     /// Set when the atlas filled up in the middle of a frame.
@@ -240,6 +242,7 @@ impl GlRenderer {
                 atlas_size,
                 shelves: Shelves::new(atlas_size),
                 glyphs: HashMap::new(),
+                icons: HashMap::new(),
                 swash: SwashCache::new(),
                 fonts: 0,
                 overflow: false,
@@ -401,6 +404,19 @@ impl GlRenderer {
                     q.aux = [0.0, 1.0, 1.0, 0.0];
                     self.quads.push(q);
                 }
+                Shape::Icon { rect, icon, color, scale } => {
+                    // Drawn at its usual size and then stretched, like letters.
+                    let size = (rect.w / scale * s).round() as u32;
+                    let Some(uv) = self.icon(*icon, size) else { continue };
+                    let mut q = quad(Kind::Glyph, *rect, *color);
+                    if *scale == 1.0 {
+                        q.rect = [(rect.x * s).round(), (rect.y * s).round(), size as f32, size as f32];
+                    } else {
+                        q.params[3] = 1.0;
+                    }
+                    q.aux = uv;
+                    self.quads.push(q);
+                }
                 Shape::Text { layout, pos, color, scale } => {
                     // Scaled letters are placed as usual first, and then stretched as a whole.
                     let (k, scaled) = (*scale, *scale != 1.0);
@@ -456,12 +472,6 @@ impl GlRenderer {
         let image = self.swash.get_image_uncached(&mut text.fonts, key);
         let glyph = image.filter(|i| i.placement.width > 0 && i.placement.height > 0).and_then(|i| {
             let (w, h) = (i.placement.width, i.placement.height);
-            // Scaled letters also read the pixels around them, so those have to be empty.
-            let (wide, high) = (w as usize + 2, h as usize + 2);
-            let Some((x, y)) = self.shelves.add(w + 2, h + 2) else {
-                self.overflow = true;
-                return None;
-            };
             let rgba: Vec<u8> = match i.content {
                 SwashContent::Mask => i.data.iter().flat_map(|a| [255, 255, 255, *a]).collect(),
                 SwashContent::Color => i.data,
@@ -469,29 +479,8 @@ impl GlRenderer {
                     i.data.as_chunks::<4>().0.iter().flat_map(|c| [255, 255, 255, c[1]]).collect()
                 }
             };
-            let mut framed = vec![0; wide * high * 4];
-            for (i, row) in rgba.chunks_exact(w as usize * 4).enumerate() {
-                let at = ((i + 1) * wide + 1) * 4;
-                framed[at..at + row.len()].copy_from_slice(row);
-            }
-            unsafe {
-                self.gl.active_texture(glow::TEXTURE0);
-                self.gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
-                self.gl.tex_sub_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    x as i32,
-                    y as i32,
-                    wide as i32,
-                    high as i32,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(Some(&framed)),
-                );
-            }
-            let (x, y, n) = (x + 1, y + 1, self.atlas_size as f32);
             Some(Glyph {
-                uv: [x as f32 / n, y as f32 / n, (x + w) as f32 / n, (y + h) as f32 / n],
+                uv: self.pack(w, h, &rgba)?,
                 offset: (i.placement.left, i.placement.top),
                 size: (w, h),
                 color: matches!(i.content, SwashContent::Color),
@@ -503,8 +492,56 @@ impl GlRenderer {
         glyph
     }
 
+    fn icon(&mut self, icon: Icon, size: u32) -> Option<[f32; 4]> {
+        let key = (icon.path, icon.view.to_bits(), size);
+        if let Some(uv) = self.icons.get(&key) {
+            return Some(*uv);
+        }
+        // Larger than the atlas can get is not an icon any more.
+        if size == 0 || size > 1024 {
+            return None;
+        }
+        let rgba: Vec<u8> = icon.mask(size).into_iter().flat_map(|a| [255, 255, 255, a]).collect();
+        let uv = self.pack(size, size, &rgba)?;
+        self.icons.insert(key, uv);
+        Some(uv)
+    }
+
+    /// Finds room in the atlas, and returns where that is in fractions of it.
+    fn pack(&mut self, w: u32, h: u32, rgba: &[u8]) -> Option<[f32; 4]> {
+        // Scaled letters also read the pixels around them, so those have to be empty.
+        let (wide, high) = (w as usize + 2, h as usize + 2);
+        let Some((x, y)) = self.shelves.add(w + 2, h + 2) else {
+            self.overflow = true;
+            return None;
+        };
+        let mut framed = vec![0; wide * high * 4];
+        for (i, row) in rgba.chunks_exact(w as usize * 4).enumerate() {
+            let at = ((i + 1) * wide + 1) * 4;
+            framed[at..at + row.len()].copy_from_slice(row);
+        }
+        unsafe {
+            self.gl.active_texture(glow::TEXTURE0);
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
+            self.gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                x as i32,
+                y as i32,
+                wide as i32,
+                high as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&framed)),
+            );
+        }
+        let (x, y, n) = (x + 1, y + 1, self.atlas_size as f32);
+        Some([x as f32 / n, y as f32 / n, (x + w) as f32 / n, (y + h) as f32 / n])
+    }
+
     fn clear_glyphs(&mut self, size: u32) {
         self.glyphs.clear();
+        self.icons.clear();
         self.shelves = Shelves::new(size);
         if size != self.atlas_size {
             unsafe {

@@ -1373,6 +1373,7 @@ dependencies = [
  "unicode-segmentation",
  "winit",
  "x11rb",
+ "zeno",
 ]
 
 [[package]]

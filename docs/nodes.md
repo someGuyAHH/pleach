@@ -9,11 +9,11 @@ To see them all working, run `cargo run --example preview`.
 | [Button](#button) | [Label](#label) | [Control](#control) |
 | [CheckBox](#checkbox) | [ProgressBar](#progressbar) | [HBoxContainer](#hboxcontainer) |
 | [Switch](#switch) | [TextureRect](#texturerect) | [VBoxContainer](#vboxcontainer) |
-| [OptionButton](#optionbutton) | [ColorRect](#colorrect) | [GridContainer](#gridcontainer) |
-| [LineEdit](#lineedit) | [HSeparator](#hseparator) | [MarginContainer](#margincontainer) |
-| [TextEdit](#textedit) | [VSeparator](#vseparator) | [PanelContainer](#panelcontainer) |
-| [SpinBox](#spinbox) | [GlView](#glview) | [CenterContainer](#centercontainer) |
-| [HSlider](#hslider) | | [HSplitContainer](#hsplitcontainer) |
+| [OptionButton](#optionbutton) | [IconRect](#iconrect) | [GridContainer](#gridcontainer) |
+| [LineEdit](#lineedit) | [ColorRect](#colorrect) | [MarginContainer](#margincontainer) |
+| [TextEdit](#textedit) | [HSeparator](#hseparator) | [PanelContainer](#panelcontainer) |
+| [SpinBox](#spinbox) | [VSeparator](#vseparator) | [CenterContainer](#centercontainer) |
+| [HSlider](#hslider) | [GlView](#glview) | [HSplitContainer](#hsplitcontainer) |
 | [VSlider](#vslider) | | [VSplitContainer](#vsplitcontainer) |
 | [ItemList](#itemlist) | | [ScrollContainer](#scrollcontainer) |
 | [PopupMenu](#popupmenu) | | [TabContainer](#tabcontainer) |
@@ -133,8 +133,10 @@ Runs something when clicked.
 | Setting | Type | Default |
 | --- | --- | --- |
 | `text` | `String` | empty |
+| `icon` | optional `Icon`, drawn before the text | `None` |
 
 - **Create:** `Button::new("Save")`
+- **Icon:** takes the colour of the text. An icon without a text makes the button square; give it a `tooltip` then. See [IconRect](#iconrect).
 - **Signal:** `PRESSED`, when the mouse button is released over it.
 - **Keys:** Enter or Space.
 - **Variations:** `primary` for the main action, `flat` for a quiet one.
@@ -597,6 +599,35 @@ fn build(ui: &mut Ui, parent: NodeId, scene: impl GlContent) {
 ```
 
 `cargo run --example glview` is a complete program.
+
+### IconRect
+
+A shape in one colour, such as a play sign.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `icon` | optional `Icon` | `None` |
+
+- **Create:** `IconRect::new(icon)`
+- **Icon:** `Icon::path(d, size)` takes an SVG path, the text in `<path d="...">`, and the size of its `viewBox`. Only that one path: no colours, strokes or whole SVG files.
+- **Size:** fits next to text. Set `min_size` for a larger one.
+- **Colour:** that of the text around it. Change it with `style.text` or the `muted` variation.
+
+```rust
+use pleach::prelude::*;
+
+const PLAY: Icon = Icon::path("M8 5v14l11-7z", 24.0);
+const PAUSE: Icon = Icon::path("M6 5h4v14h-4z M14 5h4v14h-4z", 24.0);
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    ui.add(parent, IconRect::new(PLAY).min_size((48.0, 48.0)));
+    let play = ui.add(parent, Button::new("").icon(PLAY).tooltip("Play or pause"));
+    ui.connect(play, Button::PRESSED, move |ui, _| {
+        let next = if ui[play].get_icon() == Some(PLAY) { PAUSE } else { PLAY };
+        ui[play].set_icon(next);
+    });
+}
+```
 
 ### ColorRect
 

@@ -4,12 +4,12 @@ use std::borrow::Cow;
 
 use crate::{
     cx::Cx,
-    draw::{Painter, Texture},
+    draw::{Icon, Painter, Texture},
     geom::{Color, Rect, Vec2, vec2},
     layout::Align,
     theme::{Part, State},
     widget::Widget,
-    widgets::settings,
+    widgets::{buttons::icon_size, settings},
 };
 
 /// Text the user cannot edit. Variations: `heading`, `muted`.
@@ -121,6 +121,49 @@ impl Widget for TextureRect {
                 let s = sx.max(sy);
                 p.image(r, t, full.centered(vec2(sx / s, sy / s)));
             }
+        }
+    }
+
+    fn catches_mouse(&self) -> bool {
+        false
+    }
+}
+
+/// Shows an [`Icon`] in the colour of the text. It asks for the size of one next to text, so set a
+/// `min_size` for a larger one. Variation: `muted`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IconRect {
+    icon: Option<Icon>,
+}
+
+impl IconRect {
+    pub fn new(icon: Icon) -> Self {
+        IconRect { icon: Some(icon) }
+    }
+
+    pub fn icon(mut self, v: impl Into<Option<Icon>>) -> Self {
+        self.set_icon(v);
+        self
+    }
+
+    pub fn set_icon(&mut self, v: impl Into<Option<Icon>>) {
+        self.icon = v.into();
+    }
+
+    pub fn get_icon(&self) -> Option<Icon> {
+        self.icon
+    }
+}
+
+impl Widget for IconRect {
+    fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
+        let side = icon_size(&cx.style(Part::Label, State::default()));
+        vec2(side, side)
+    }
+
+    fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
+        if let Some(icon) = self.icon {
+            p.icon(cx.rect(), icon, cx.style(Part::Label, cx.state()).text);
         }
     }
 

@@ -54,6 +54,50 @@ pub fn label(ui: &mut Ui, page: NodeId) {
     on(ui, ellipsis, Switch::TOGGLED, move |ui, yes| ui[sample].set_ellipsis(yes));
 }
 
+const PLAY: Icon = Icon::path("M8 5v14l11-7z", 24.0);
+const PAUSE: Icon = Icon::path("M6 5h4v14h-4z M14 5h4v14h-4z", 24.0);
+const BACK: Icon = Icon::path("M5 5h3v14h-3z M19 5v14l-10-7z", 24.0);
+const NEXT: Icon = Icon::path("M5 5l10 7-10 7z M16 5h3v14h-3z", 24.0);
+
+pub fn icon_rect(ui: &mut Ui, page: NodeId) {
+    let s = ui.add(
+        page,
+        scene! {
+            VBoxContainer {
+                IconRect { name: "Icon", icon: PLAY, h: Align::Start }
+                HBoxContainer {
+                    Button { name: "Back", icon: BACK, tooltip: "Back" }
+                    Button { name: "Play", text: "Play", icon: PLAY, variation: "primary" }
+                    Button { name: "Next", icon: NEXT, tooltip: "Next" }
+                }
+                HBoxContainer {
+                    Label { text: "Size" }
+                    HSlider { name: "Size", min: 16.0, max: 160.0, value: 64.0, h_expand: true }
+                }
+                Switch { name: "Muted", text: "Quieter colour" }
+            }
+        },
+    );
+    let icon: Handle<IconRect> = ui.get(s, "Icon");
+    let play: Handle<Button> = ui.get(s, "Play");
+    ui.props_mut(icon).min_size = vec2(64.0, 64.0);
+    on(ui, play, Button::PRESSED, move |ui, _| {
+        let (text, next) = if ui[play].get_icon() == Some(PLAY) { ("Pause", PAUSE) } else { ("Play", PLAY) };
+        ui[play].set_text(text);
+        ui[play].set_icon(next);
+        ui[icon].set_icon(next);
+    });
+    for (name, shown) in [("Back", BACK), ("Next", NEXT)] {
+        let button = ui.get(s, name);
+        on(ui, button, Button::PRESSED, move |ui, _| ui[icon].set_icon(shown));
+    }
+    let (size, muted) = (ui.get(s, "Size"), ui.get(s, "Muted"));
+    on(ui, size, HSlider::VALUE_CHANGED, move |ui, v| ui.props_mut(icon).min_size = vec2(v, v));
+    on(ui, muted, Switch::TOGGLED, move |ui, yes| {
+        ui.props_mut(icon).variation = if yes { "muted" } else { "" }.into();
+    });
+}
+
 #[derive(Default)]
 struct Download(Option<TimerId>);
 

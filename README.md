@@ -83,7 +83,7 @@ Minimum sizes travel up the tree and rectangles come back down. A node never get
 
 Containers: `HBoxContainer`, `VBoxContainer`, `GridContainer`, `MarginContainer`, `PanelContainer`, `CenterContainer`, `HSplitContainer`, `VSplitContainer`, `ScrollContainer` and `TabContainer`. A `Control` places its children by their anchors.
 
-Widgets: `Label`, `Button`, `CheckBox`, `Switch`, `OptionButton`, `LineEdit`, `TextEdit`, `SpinBox`, `HSlider`, `VSlider`, `ProgressBar`, `ItemList`, `PopupMenu`, `TextureRect`, `GlView`, `ColorRect`, `HSeparator` and `VSeparator`.
+Widgets: `Label`, `Button`, `CheckBox`, `Switch`, `OptionButton`, `LineEdit`, `TextEdit`, `SpinBox`, `HSlider`, `VSlider`, `ProgressBar`, `ItemList`, `PopupMenu`, `TextureRect`, `IconRect`, `GlView`, `ColorRect`, `HSeparator` and `VSeparator`.
 
 The [node reference](docs/nodes.md) has the settings, signals, keys and an example for each of them.
 

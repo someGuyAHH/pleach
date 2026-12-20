@@ -69,6 +69,42 @@ impl std::fmt::Debug for Texture {
     }
 }
 
+/// A shape in one colour, given as an SVG path: what `d` holds in `<path d="...">`.
+///
+/// It is drawn in the colour of the text around it, and stays sharp at any size. A path with a
+/// mistake is drawn up to the mistake, as web browsers do.
+///
+/// ```
+/// # use pleach::prelude::*;
+/// const PLAY: Icon = Icon::path("M8 5v14l11-7z", 24.0);
+/// let button = Button::new("Play").icon(PLAY);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Icon {
+    pub(crate) path: &'static str,
+    pub(crate) view: f32,
+}
+
+impl Icon {
+    /// `view` is the width and height of the area the path is drawn in: 24 for
+    /// `viewBox="0 0 24 24"`.
+    pub const fn path(path: &'static str, view: f32) -> Self {
+        Icon { path, view }
+    }
+
+    /// How opaque each pixel is at `size` by `size` pixels.
+    pub(crate) fn mask(&self, size: u32) -> Vec<u8> {
+        let k = size as f32 / self.view;
+        let mut out = vec![0; size as usize * size as usize];
+        zeno::Mask::new(self.path)
+            .transform(Some(zeno::Transform::scale(k, k)))
+            .origin(zeno::Origin::TopLeft)
+            .size(size, size)
+            .render_into(&mut out, None);
+        out
+    }
+}
+
 /// One shape. Corner radii run clockwise from the top left.
 #[derive(Clone)]
 pub enum Shape {
@@ -95,6 +131,13 @@ pub enum Shape {
     Text {
         layout: Rc<TextLayout>,
         pos: Vec2,
+        color: Color,
+        scale: f32,
+    },
+    /// `rect` is square. `scale` is how much a [`Look`] has already enlarged it.
+    Icon {
+        rect: Rect,
+        icon: Icon,
         color: Color,
         scale: f32,
     },
@@ -136,6 +179,10 @@ impl Shape {
             }
             Shape::Text { pos, scale, .. } => {
                 *pos = at.point(*pos);
+                *scale *= k;
+            }
+            Shape::Icon { rect, scale, .. } => {
+                *rect = at.rect(*rect);
                 *scale *= k;
             }
             Shape::Image { rect, .. } | Shape::View { rect, .. } => *rect = at.rect(*rect),
@@ -269,6 +316,14 @@ impl Painter {
         let visible = Rect::at(pos, layout.size()).intersect(self.clip().inset(-4.0));
         if visible.w > 0.0 && visible.h > 0.0 {
             self.push(Shape::Text { layout: layout.clone(), pos, color: color.fade(self.alpha), scale: 1.0 });
+        }
+    }
+
+    /// Draws an icon as large as fits in the middle of `rect`.
+    pub fn icon(&mut self, rect: Rect, icon: Icon, color: Color) {
+        let (side, color) = (rect.w.min(rect.h), color.fade(self.alpha));
+        if side > 0.0 && color.a > 0 {
+            self.push(Shape::Icon { rect: rect.centered(vec2(side, side)), icon, color, scale: 1.0 });
         }
     }
 

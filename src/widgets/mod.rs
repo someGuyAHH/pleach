@@ -15,7 +15,7 @@ pub use containers::{
     BoxContainer, CenterContainer, Control, GridContainer, HBoxContainer, HSplitContainer, MarginContainer,
     PanelContainer, ScrollContainer, SplitContainer, TabContainer, VBoxContainer, VSplitContainer,
 };
-pub use display::{ColorRect, HSeparator, ImageFit, Label, ProgressBar, Separator, TextureRect, VSeparator};
+pub use display::{ColorRect, HSeparator, IconRect, ImageFit, Label, ProgressBar, Separator, TextureRect, VSeparator};
 pub use gl_view::GlView;
 pub use lists::{ItemList, PopupMenu};
 pub use ranges::{HSlider, Slider, SpinBox, VSlider};

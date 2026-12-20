@@ -18,6 +18,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 slotmap = "1.1"
 unicode-segmentation = "1"
 winit = "0.30"
+zeno = "0.3"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = "0.13"
