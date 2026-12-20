@@ -516,8 +516,11 @@ impl Widget for TabContainer {
             }
             Event::Key(k) if cx.has_focus() && matches!(k.key, Key::Left | Key::Right) => {
                 let n = cx.children().len();
-                let to =
-                    if k.key == Key::Left { self.current.saturating_sub(1) } else { (self.current + 1).min(n - 1) };
+                let to = if k.key == Key::Left {
+                    self.current.saturating_sub(1)
+                } else {
+                    (self.current + 1).min(n.saturating_sub(1))
+                };
                 self.switch(cx, to);
                 true
             }

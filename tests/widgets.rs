@@ -365,3 +365,16 @@ fn caret_blinks_only_while_a_field_has_focus() {
     assert!(t.ui.needs_redraw());
     assert_eq!(t.ui.paint().items.len(), on - 1);
 }
+
+#[test]
+fn arrow_keys_do_nothing_in_a_tab_container_without_visible_tabs() {
+    let mut t = Harness::new(300.0, 200.0);
+    let root = t.ui.root();
+    let tabs = t.ui.add(root, TabContainer::new());
+    t.ui.focus(tabs);
+    t.key(Key::Right);
+    t.key(Key::Left);
+    t.ui.add(tabs, Label::new("").name("Hidden").visible(false));
+    t.key(Key::Right);
+    assert_eq!(t.ui[tabs].get_current(), 0);
+}
