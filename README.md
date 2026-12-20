@@ -33,6 +33,7 @@ cargo run --example importer    a desktop tool with a form and a job
 cargo run --example gallery     the widgets side by side, in every theme
 cargo run --example overlay     anchored panels over a picture, as in a game
 cargo run --example glview      your own OpenGL scene, driven from another thread
+cargo run --example animation   tweens, smooth widgets, suggestions and shortcuts
 ```
 
 ## The tree

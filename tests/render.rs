@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use pleach::{prelude::*, render::Headless, testing::Harness};
 
+#[path = "../examples/animation.rs"]
+mod animation;
 #[path = "../examples/gallery.rs"]
 mod gallery;
 #[path = "../examples/glview.rs"]
@@ -237,7 +239,7 @@ fn a_scaled_letter_keeps_its_shape(gpu: &mut Headless) {
 fn examples(gpu: &mut Headless) {
     /// Name, width, the example, and what to do with it first.
     type Shot = (&'static str, f32, fn(&mut Ui), fn(&mut Harness));
-    let shots: [Shot; 14] = [
+    let shots: [Shot; 15] = [
         ("hello", 400.0, hello::build, |_| {}),
         ("importer", 720.0, importer::build, |_| {}),
         ("importer-dark", 720.0, importer::build, |t| t.ui.set_system_dark(true)),
@@ -277,6 +279,14 @@ fn examples(gpu: &mut Headless) {
         }),
         ("overlay", 720.0, overlay::build, |_| {}),
         ("glview", 800.0, glview::build, |_| {}),
+        ("animation", 720.0, animation::build, |t| {
+            t.ui.set_motion(true);
+            t.key(Key::PlayPause);
+            t.advance(Duration::from_millis(150));
+            t.key_with(Key::Char('f'), Mods::CTRL);
+            t.type_text("b");
+            t.key(Key::Down);
+        }),
     ];
     let folder = std::env::var_os("PLEACH_SHOTS").map(std::path::PathBuf::from);
     for (name, w, build, act) in shots {
