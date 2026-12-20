@@ -479,6 +479,8 @@ Shows what your own OpenGL code draws, such as a video or a 3D scene.
 
 The context is OpenGL 3.3 core or later. It is current in all four, with its state at the defaults, and Pleach resets what it needs afterwards. Don't keep the framebuffer in `target`, since it changes with the size.
 
+`setup` runs when the view is first drawn, not in `ui.add`, so a view that starts hidden isn't set up yet. If something has to wait for it, such as loading a video, start that from `setup` itself, through a `Remote` if it needs the `Ui`.
+
 `target.width` and `target.height` are physical pixels, zoom included. Fill all of it: the view is always opaque, whatever alpha you write. Rows start at the bottom, as in a window. There is no depth buffer, so a 3D scene needs a framebuffer of its own.
 
 The content is drawn into a texture. Other nodes can lie on top, containers can clip it, and moving the pointer over a button does not draw it again. Hiding, resizing or moving the view, also with `ui.reparent`, never sets it up a second time. A hidden view gets no calls to `draw`.
