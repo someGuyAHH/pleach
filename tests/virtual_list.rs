@@ -407,10 +407,28 @@ fn a_drag_shows_where_the_rows_will_land_and_can_be_called_off() {
     t.move_to(at(5.0));
     t.release();
     assert!(log(&mut t).is_empty());
+    t.advance(Duration::from_secs(1));
+    t.move_to(at(1.0));
+    t.press();
+    t.move_to(at(5.0));
+    t.ui.input(Input::FocusLost);
+    assert!(lines(&mut t).is_empty());
+    t.release();
+    assert!(log(&mut t).is_empty(), "neither does it land if the window loses focus");
     // Without a setting nothing can be dragged.
     let (mut t, _) = list_of(8, rows());
     t.drag(at(1.0), at(4.0));
     assert_eq!(log(&mut t), ["selected [1]"]);
+}
+
+#[test]
+fn a_click_that_ends_elsewhere_changes_nothing_more() {
+    let (mut t, list) = list_of(8, rows());
+    t.ui[list].set_selected([1, 2]);
+    t.move_to(at(1.0));
+    t.press();
+    t.ui.input(Input::FocusLost);
+    assert_eq!(t.ui[list].get_selected(), [1, 2]);
 }
 
 #[test]

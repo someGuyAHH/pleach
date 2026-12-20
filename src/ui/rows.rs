@@ -34,6 +34,13 @@ impl Ui {
         self.lists.push(list);
     }
 
+    /// Catches up on rows that could not be built again while the mouse held something in them.
+    pub(super) fn build_waiting_rows(&mut self) {
+        if std::mem::take(&mut self.rows_wait) {
+            self.request_layout();
+        }
+    }
+
     fn list(&self, id: NodeId) -> Option<&VirtualList> {
         self.nodes.get(id)?.get()
     }
@@ -187,8 +194,9 @@ impl Ui {
     }
 
     pub(super) fn cancel_row_drag(&mut self) {
-        self.drag = None;
-        self.request_redraw();
+        if self.drag.take().is_some() {
+            self.request_redraw();
+        }
     }
 
     /// The list that would take the rows if they were dropped now.

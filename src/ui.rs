@@ -137,6 +137,8 @@ pub enum Input {
     Released(MouseButton),
     /// Whether the window is minimised.
     Minimized(bool),
+    /// Another window has the keyboard now. This ends whatever the mouse was holding.
+    FocusLost,
     /// How far, in logical pixels. Positive `y` moves towards the end.
     Scrolled(Vec2),
     Mods(Mods),
@@ -1076,9 +1078,7 @@ impl Ui {
                     && b == button
                 {
                     self.captured = None;
-                    if std::mem::take(&mut self.rows_wait) {
-                        self.request_layout();
-                    }
+                    self.build_waiting_rows();
                     let pos = self.pointer.unwrap_or(vec2(-1.0, -1.0));
                     let inside = self.contains(id) && self.hit(pos).is_some_and(|h| self.ancestors(h).any(|a| a == id));
                     self.deliver(id, &Event::Release { pos, button, inside });
@@ -1091,6 +1091,14 @@ impl Ui {
                 }
             }
             Input::Minimized(m) => self.minimize(m),
+            Input::FocusLost => {
+                self.cancel_row_drag();
+                if let Some((id, button)) = self.captured.take() {
+                    self.build_waiting_rows();
+                    self.deliver(id, &Event::Release { pos: self.pointer.unwrap_or_default(), button, inside: false });
+                    self.update_hover();
+                }
+            }
             Input::Mods(m) => self.mods = m,
             Input::Key(k) => self.key(k),
             Input::Text(t) => {

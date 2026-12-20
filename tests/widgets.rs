@@ -518,3 +518,26 @@ fn a_drag_ends_even_if_the_slider_is_disabled_or_hidden_meanwhile() {
         assert!(!t.ui[s].is_dragging());
     }
 }
+
+#[test]
+fn losing_the_window_lets_go_of_everything() {
+    let (mut t, s) = told(114.0);
+    t.move_to(spot(114.0, 20.0));
+    t.press();
+    t.ui.input(pleach::Input::FocusLost);
+    assert!(!t.ui[s].is_dragging());
+    t.move_to(spot(114.0, 60.0));
+    t.release();
+    assert_eq!(heard(&mut t), ["start 20", "end 20"]);
+
+    let mut t = Harness::new(100.0, 40.0);
+    t.ui.insert_state(0);
+    let root = t.ui.root();
+    let b = t.ui.add(root, Button::new("Press"));
+    t.ui.connect(b, Button::PRESSED, |ui, _| *ui.state_mut::<i32>() += 1);
+    t.hover(b);
+    t.press();
+    t.ui.input(pleach::Input::FocusLost);
+    t.release();
+    assert_eq!(*t.ui.state::<i32>(), 0, "that is no click");
+}

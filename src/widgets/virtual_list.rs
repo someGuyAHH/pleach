@@ -505,11 +505,11 @@ impl VirtualList {
         }
     }
 
-    fn release(&mut self, cx: &mut Cx) {
+    fn release(&mut self, cx: &mut Cx, inside: bool) {
         if cx.ui.is_dragging_rows() {
             return cx.ui.later(Ui::drop_rows);
         }
-        let Some(p) = self.pressed.take() else { return };
+        let Some(p) = self.pressed.take().filter(|_| inside) else { return };
         if p.pick {
             self.pick(cx, p.row, Mods::NONE);
         }
@@ -669,8 +669,8 @@ impl Widget for VirtualList {
                 }
                 true
             }
-            Event::Release { .. } => {
-                self.release(cx);
+            Event::Release { inside, .. } => {
+                self.release(cx, *inside);
                 true
             }
             Event::Key(k) => self.key_press(cx, k),

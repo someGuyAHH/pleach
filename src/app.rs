@@ -376,6 +376,9 @@ impl ApplicationHandler for Runner {
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resized(),
             WindowEvent::Focused(_) | WindowEvent::Occluded(_) => {
+                if matches!(event, WindowEvent::Focused(false)) {
+                    self.ui.input(Input::FocusLost);
+                }
                 // The state of the window may follow a moment after the event.
                 self.looked = None;
                 self.look_again = Some(Instant::now() + LOOK_EVERY);
