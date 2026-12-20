@@ -17,6 +17,7 @@ To see them all working, run `cargo run --example preview`.
 | [VSlider](#vslider) | | [VSplitContainer](#vsplitcontainer) |
 | [ItemList](#itemlist) | | [ScrollContainer](#scrollcontainer) |
 | [PopupMenu](#popupmenu) | | [TabContainer](#tabcontainer) |
+| | | [FlowContainer](#flowcontainer) |
 
 ## Using any node
 
@@ -801,6 +802,32 @@ fn build(ui: &mut Ui, parent: NodeId) {
 }
 ```
 
+### FlowContainer
+
+Children side by side, starting a new row whenever the next one doesn't fit.
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `even` | `bool`, makes all children equally wide, so that they fill the row | `false` |
+| `gap` | optional `f32`, space between children and between rows | from the theme |
+
+- **Create:** `FlowContainer::new()` for tags, `FlowContainer::new().even(true)` for cards.
+
+With `even`, the children are at least as wide as the widest one needs, so a `min_size` on the cards decides how many fit. In a row that is not full they keep the same width. It creates every child, so it suits some hundreds of them at most.
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let page = ui.add(parent, ScrollContainer::new().v_expand(true));
+    let cards = ui.add(page, FlowContainer::new().even(true).v(Align::Start));
+    for i in 1..=30 {
+        let card = ui.add(cards, PanelContainer::new().min_size((150.0, 0.0)));
+        ui.add(card, Label::new(format!("Album {i}")).ellipsis(true));
+    }
+}
+```
+
 ### MarginContainer
 
 Keeps the same space on all four sides of its child.
@@ -903,13 +930,19 @@ fn build(ui: &mut Ui, parent: NodeId) {
 
 ### ScrollContainer
 
-Lets its child be taller than itself and scrolls it up and down.
+Lets its child be larger than itself and scrolls it.
 
-- **Create:** `ScrollContainer::new()`
-- **Read:** `offset()` is the distance from the top, in pixels.
-- **Scroll from code:** `scroll_to(offset)`, or `ui.reveal(node)` to bring something inside it into view.
+| Setting | Type | Default |
+| --- | --- | --- |
+| `vertical` | `bool`, scrolls up and down | `true` |
+| `horizontal` | `bool`, scrolls sideways | `false` |
 
-It only asks for 40 pixels of height, so give it `v_expand` or a `min_size`. It doesn't scroll sideways: it is always at least as wide as its child needs. Put several things in a [VBoxContainer](#vboxcontainer) first, since it takes one child.
+- **Create:** `ScrollContainer::new()`, or `ScrollContainer::new().horizontal(true).vertical(false)` for a strip of cards.
+- **Read:** `offset()` is the distance from the top, in pixels, and `offset_x()` the one from the left.
+- **Sideways:** use Shift and the wheel, a touchpad or the bar. A strip that only goes sideways leaves the plain wheel to the page around it.
+- **Scroll from code:** `scroll_to(offset)`, `scroll_to_x(offset)`, or `ui.reveal(node)` to bring something inside it into view.
+
+In a direction that scrolls it only asks for 40 pixels, so give it `v_expand` or a `min_size`. In the other one it is as large as its child needs. Put several things in a [VBoxContainer](#vboxcontainer) first, since it takes one child.
 
 [ItemList](#itemlist) and [TextEdit](#textedit) scroll by themselves and don't need one.
 

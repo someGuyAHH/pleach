@@ -317,6 +317,46 @@ pub fn splits<const VERTICAL: bool>(ui: &mut Ui, page: NodeId) {
     });
 }
 
+const ALBUMS: [&str; 9] = [
+    "Harbour",
+    "Paper boats and other small things",
+    "Kites",
+    "Low tide",
+    "The long way home from the station",
+    "Ember",
+    "North wall",
+    "Quiet machines",
+    "Two lamps",
+];
+
+pub fn flow(ui: &mut Ui, page: NodeId) {
+    let s = ui.add(
+        page,
+        scene! {
+            VBoxContainer {
+                HBoxContainer {
+                    Label { text: "Narrowest card" }
+                    HSlider { name: "Width", min: 60.0, max: 300.0, value: 150.0, h_expand: true }
+                    Switch { name: "Even", text: "Fill the row", on: true }
+                }
+                FlowContainer { name: "Cards", even: true }
+            }
+        },
+    );
+    let cards: Handle<FlowContainer> = ui.get(s, "Cards");
+    for title in ALBUMS {
+        let card = ui.add(cards, PanelContainer::new().min_size((150.0, 0.0)));
+        ui.add(card, Label::new(title).ellipsis(true));
+    }
+    let (width, even) = (ui.get(s, "Width"), ui.get(s, "Even"));
+    on(ui, width, HSlider::VALUE_CHANGED, move |ui, w| {
+        for card in ui.children(cards).to_vec() {
+            ui.props_mut(card).min_size.x = w;
+        }
+    });
+    on(ui, even, Switch::TOGGLED, move |ui, yes| ui[cards].set_even(yes));
+}
+
 pub fn scroll(ui: &mut Ui, page: NodeId) {
     let s = ui.add(
         page,
@@ -333,6 +373,7 @@ pub fn scroll(ui: &mut Ui, page: NodeId) {
                     v_expand: true,
                     ScrollContainer { name: "Scroll", min_size: (0, 220), VBoxContainer { name: "Rows" } }
                 }
+                ScrollContainer { horizontal: true, vertical: false, HBoxContainer { name: "Strip" } }
             }
         },
     );
@@ -353,6 +394,10 @@ pub fn scroll(ui: &mut Ui, page: NodeId) {
         count(ui);
     };
     (0..3).for_each(|_| more(ui));
+    let strip = ui.find(s, "Strip").expect("it was just built");
+    for title in ALBUMS {
+        ui.add(strip, Button::new(title));
+    }
     let (top, bottom, add) = (ui.get(s, "Top"), ui.get(s, "Bottom"), ui.get(s, "More"));
     on(ui, top, Button::PRESSED, move |ui, _| ui[scroll].scroll_to(0.0));
     on(ui, bottom, Button::PRESSED, move |ui, _| ui[scroll].scroll_to(f32::MAX));

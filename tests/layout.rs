@@ -207,3 +207,50 @@ fn buttons_make_room_for_an_icon() {
     t.ui[both].set_icon(None);
     assert_eq!(t.rect(both).w, t.rect(plain).w);
 }
+
+fn cards(width: f32, flow: FlowContainer) -> (Harness, Handle<FlowContainer>, Vec<NodeId>) {
+    let mut t = Harness::new(width, 400.0);
+    let root = t.ui.root();
+    let col = t.ui.add(root, VBoxContainer::new());
+    let flow = t.ui.add(col, flow.gap(10.0));
+    let sizes = [(100.0, 50.0), (60.0, 80.0), (100.0, 50.0), (100.0, 20.0), (100.0, 50.0)];
+    let cards = sizes.map(|s| t.ui.add(flow, ColorRect::new(Color::BLACK).min_size(s)).id()).to_vec();
+    t.ui.layout();
+    (t, flow, cards)
+}
+
+#[test]
+fn a_flow_wraps_its_children_like_words() {
+    let (mut t, flow, cards) = cards(300.0, FlowContainer::new());
+    let at = |t: &Harness| cards.iter().map(|c| (t.ui.rect(*c).x, t.ui.rect(*c).y)).collect::<Vec<_>>();
+    assert_eq!(at(&t), [(0.0, 0.0), (110.0, 0.0), (180.0, 0.0), (0.0, 90.0), (110.0, 90.0)]);
+    assert_eq!(t.ui.rect(flow).h, 140.0);
+    assert_eq!(t.ui.rect(cards[1]).w, 60.0, "children keep their own width");
+    t.ui.resize(vec2(120.0, 400.0), 1.0);
+    t.ui.layout();
+    assert!(at(&t).iter().all(|p| p.0 == 0.0), "one in each row");
+    assert_eq!(t.ui.rect(flow).h, 50.0 + 80.0 + 50.0 + 20.0 + 50.0 + 40.0);
+    assert_eq!(t.ui.min_size().x, 100.0, "it can get as narrow as its widest child");
+    t.ui.hide(cards[0]);
+    t.ui.layout();
+    assert_eq!(t.ui.rect(cards[1]).y, 0.0, "hidden children take no room");
+}
+
+#[test]
+fn an_even_flow_fills_the_width_with_equal_cards() {
+    let (mut t, flow, cards) = cards(350.0, FlowContainer::new().even(true));
+    let widths = |t: &Harness| cards.iter().map(|c| t.ui.rect(*c).w).collect::<Vec<_>>();
+    assert_eq!(widths(&t), [110.0; 5]);
+    assert_eq!(t.ui.rect(cards[2]).right(), 350.0);
+    assert_eq!(t.ui.rect(cards[3]).pos(), vec2(0.0, 90.0));
+    t.ui.resize(vec2(210.0, 400.0), 1.0);
+    t.ui.layout();
+    assert_eq!(widths(&t), [100.0; 5]);
+    // A row that is not full keeps the width of the others.
+    t.ui.resize(vec2(2000.0, 400.0), 1.0);
+    t.ui.layout();
+    assert!(t.ui.rect(cards[4]).right() < 1000.0);
+    t.ui.clear(flow);
+    t.ui.layout();
+    assert_eq!(t.ui.rect(flow).h, 0.0);
+}

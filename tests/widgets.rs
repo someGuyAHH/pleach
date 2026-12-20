@@ -378,3 +378,68 @@ fn arrow_keys_do_nothing_in_a_tab_container_without_visible_tabs() {
     t.key(Key::Right);
     assert_eq!(t.ui[tabs].get_current(), 0);
 }
+
+/// Something larger than the window in a scroll container.
+fn scrolled(scroll: ScrollContainer, size: (f32, f32)) -> (Harness, Handle<ScrollContainer>, NodeId) {
+    let mut t = Harness::new(200.0, 100.0);
+    let root = t.ui.root();
+    let scroll = t.ui.add(root, scroll);
+    let inside = t.ui.add(scroll, ColorRect::new(Color::BLACK).min_size(size)).id();
+    t.ui.layout();
+    (t, scroll, inside)
+}
+
+fn wheel(t: &mut Harness, x: f32, y: f32) {
+    t.move_to(vec2(50.0, 50.0));
+    t.ui.input(pleach::Input::Scrolled(vec2(x, y)));
+    t.ui.layout();
+}
+
+#[test]
+fn scrolling_goes_sideways_if_asked_to() {
+    let (mut t, scroll, inside) = scrolled(ScrollContainer::new().horizontal(true), (500.0, 300.0));
+    wheel(&mut t, 30.0, 20.0);
+    assert_eq!(t.ui.rect(inside).pos(), vec2(-30.0, -20.0));
+    let shift = |on| pleach::Input::Mods(if on { Mods::SHIFT } else { Mods::NONE });
+    t.ui.input(shift(true));
+    wheel(&mut t, 0.0, 15.0);
+    t.ui.input(shift(false));
+    assert_eq!((t.ui[scroll].offset_x(), t.ui[scroll].offset()), (45.0, 20.0));
+    // Far enough to the end, but not past it. The bars take 14 pixels each.
+    wheel(&mut t, 9999.0, 9999.0);
+    assert_eq!(t.ui.rect(inside).pos(), vec2(186.0 - 500.0, 86.0 - 300.0));
+    t.ui[scroll].scroll_to_x(10.0);
+    t.ui.layout();
+    assert_eq!(t.ui.rect(inside).x, -10.0);
+}
+
+#[test]
+fn both_bars_can_be_dragged() {
+    let (mut t, scroll, _) = scrolled(ScrollContainer::new().horizontal(true), (400.0, 400.0));
+    t.drag(vec2(10.0, 94.0), vec2(150.0, 94.0));
+    assert!(t.ui[scroll].offset_x() > 100.0 && t.ui[scroll].offset() == 0.0);
+    let x = t.ui[scroll].offset_x();
+    t.drag(vec2(194.0, 8.0), vec2(194.0, 50.0));
+    assert!(t.ui[scroll].offset() > 50.0 && t.ui[scroll].offset_x() == x);
+}
+
+#[test]
+fn a_strip_that_only_goes_sideways_leaves_the_wheel_to_the_page() {
+    let (mut t, page, column) = scrolled(ScrollContainer::new(), (10.0, 10.0));
+    t.ui.remove(column);
+    let column = t.ui.add(page, VBoxContainer::new());
+    let strip = t.ui.add(column, ScrollContainer::new().horizontal(true).vertical(false));
+    let last = {
+        let row = t.ui.add(strip, HBoxContainer::new());
+        (0..5).map(|_| t.ui.add(row, Button::new("A card").min_size((90.0, 60.0)))).last().unwrap()
+    };
+    t.ui.add(column, ColorRect::new(Color::BLACK).min_size((10.0, 300.0)));
+    assert_eq!(t.rect(strip).h, 74.0, "as high as its content and the bar");
+    wheel(&mut t, 0.0, 15.0);
+    assert_eq!((t.ui[page].offset(), t.ui[strip].offset_x()), (15.0, 0.0));
+    wheel(&mut t, 12.0, 0.0);
+    assert_eq!((t.ui[page].offset(), t.ui[strip].offset_x()), (15.0, 12.0));
+    t.ui.reveal(last);
+    let (card, view) = (t.rect(last), t.rect(strip));
+    assert!(card.x >= view.x && card.right() <= view.right(), "{card:?} in {view:?}");
+}

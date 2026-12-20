@@ -1,4 +1,4 @@
-//! The vertical scroll bar shared by lists, text areas and scroll containers.
+//! The scroll bar shared by lists, text areas and scroll containers.
 
 use crate::{
     cx::Cx,
@@ -8,19 +8,35 @@ use crate::{
     widget::Event,
 };
 
-/// Room a scroll bar takes along the right edge.
+/// Room a scroll bar takes along the right or bottom edge.
 pub(crate) const BAR: f32 = 14.0;
 
-/// Scroll position of some content taller than its view.
+/// Scroll position of some content taller than its view, or wider with `sideways`.
+///
+/// Everything here is worked out for the upright bar. The other one swaps x and y on the way in
+/// and out.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Scroll {
     pub offset: f32,
     /// Distance from the top of the thumb to the pointer while dragging.
     grab: Option<f32>,
     hovered: bool,
+    sideways: bool,
 }
 
 impl Scroll {
+    pub fn sideways() -> Self {
+        Scroll { sideways: true, ..Self::default() }
+    }
+
+    fn turn(&self, v: Vec2) -> Vec2 {
+        if self.sideways { Vec2::new(v.y, v.x) } else { v }
+    }
+
+    fn turn_rect(&self, r: Rect) -> Rect {
+        Rect::at(self.turn(r.pos()), self.turn(r.size()))
+    }
+
     /// Keeps the offset within range after the view or the content changed.
     pub fn clamp(&mut self, view: f32, content: f32) {
         self.offset = self.offset.clamp(0.0, (content - view).max(0.0));
@@ -50,39 +66,46 @@ impl Scroll {
     }
 
     pub fn draw(&self, cx: &mut Cx, p: &mut Painter, view: Rect, content: f32) {
-        if let Some(thumb) = self.thumb(view, content) {
+        if let Some(thumb) = self.thumb(self.turn_rect(view), content) {
+            let thumb = self.turn_rect(thumb);
             let st = State { hovered: self.hovered, pressed: self.grab.is_some(), ..State::default() };
             let s = cx.theme().style(Part::ScrollThumb, "", st);
-            let s = cx.smooth_style("scroll", s);
-            p.rounded(thumb, [s.radius.min(thumb.w / 2.0); 4], s.fill, s.border, s.border_width);
+            let s = cx.smooth_style(if self.sideways { "scroll sideways" } else { "scroll" }, s);
+            p.rounded(thumb, [s.radius.min(thumb.w.min(thumb.h) / 2.0); 4], s.fill, s.border, s.border_width);
         }
     }
 
     /// Handles wheel and thumb events. Returns whether the event was used.
     pub fn event(&mut self, cx: &mut Cx, e: &Event, view: Rect, content: f32) -> bool {
+        let view = self.turn_rect(view);
         let thumb = self.thumb(view, content);
+        let at = match e {
+            Event::Press { pos, .. } | Event::Move { pos } => self.turn(*pos),
+            Event::Wheel { delta, .. } => self.turn(*delta),
+            _ => Vec2::ZERO,
+        };
         let before = self.offset;
         let used = match (e, thumb) {
-            (Event::Wheel { delta, .. }, _) => {
-                self.offset += delta.y;
+            (Event::Wheel { .. }, _) => {
+                self.offset += at.y;
                 self.clamp(view.h, content);
                 self.offset != before
             }
-            (Event::Press { pos, .. }, Some(t)) if pos.x >= view.right() - BAR && view.contains(*pos) => {
-                let grab = if t.contains(Vec2::new(t.x, pos.y)) { pos.y - t.y } else { t.h / 2.0 };
+            (Event::Press { .. }, Some(t)) if at.x >= view.right() - BAR && view.contains(at) => {
+                let grab = if t.contains(Vec2::new(t.x, at.y)) { at.y - t.y } else { t.h / 2.0 };
                 self.grab = Some(grab);
-                self.drag(pos.y, view, content, t.h);
+                self.drag(at.y, view, content, t.h);
                 cx.redraw();
                 true
             }
-            (Event::Move { pos }, Some(t)) => {
-                let over = pos.x >= view.right() - BAR && view.contains(*pos);
+            (Event::Move { .. }, Some(t)) => {
+                let over = at.x >= view.right() - BAR && view.contains(at);
                 if over != self.hovered {
                     self.hovered = over;
                     cx.redraw();
                 }
                 if self.grab.is_some() {
-                    self.drag(pos.y, view, content, t.h);
+                    self.drag(at.y, view, content, t.h);
                 }
                 self.grab.is_some()
             }

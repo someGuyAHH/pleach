@@ -7,7 +7,7 @@ use crate::{
     layout::{Align, GridTracks, Track, stretch, with_gaps},
     signal::Signal,
     theme::{Part, State},
-    widget::{Cursor, Event, Key, Widget},
+    widget::{Cursor, Event, Key, NodeId, Widget},
     widgets::{
         scroll::{BAR, Scroll},
         settings,
@@ -141,6 +141,71 @@ impl Widget for GridContainer {
         for (i, c) in cx.children().into_iter().enumerate() {
             let ((x, w), (y, h)) = (cols[i % self.columns.max(1)], rows[i / self.columns.max(1)]);
             cx.place_in(c, Rect::new(x, y, w, h));
+        }
+    }
+
+    fn catches_mouse(&self) -> bool {
+        false
+    }
+}
+
+/// Children side by side, starting a new row whenever the next one does not fit.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FlowContainer {
+    even: bool,
+    gap: Option<f32>,
+}
+
+impl FlowContainer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    settings! {
+        /// Makes all children equally wide, so that they fill the row. They are at least as wide as
+        /// the widest one needs.
+        even: bool, set_even, get_even;
+        /// Space between children and between rows. The theme decides if this is not set.
+        into gap: Option<f32>, set_gap, get_gap;
+    }
+
+    /// The slot of every child in `width`, relative to the top left corner, and the height of it all.
+    fn slots(&self, cx: &mut Cx, width: f32) -> (Vec<(NodeId, Rect)>, f32) {
+        let gap = self.gap.unwrap_or(cx.theme().gap);
+        let widest = cx.largest_min().x;
+        let columns = ((width + gap) / (widest + gap).max(1.0)).floor().max(1.0);
+        let even = (width - gap * (columns - 1.0)) / columns;
+        let mut slots: Vec<(NodeId, Rect)> = Vec::new();
+        let (mut at, mut high, mut first) = (Vec2::ZERO, 0.0f32, 0);
+        for c in cx.children() {
+            let min = cx.min_of(c);
+            let w = if self.even { even } else { min.x };
+            // Allows for rounding, so that the last of some even children still fits.
+            if slots.len() > first && at.x + w > width + 0.5 {
+                slots[first..].iter_mut().for_each(|s| s.1.h = high);
+                first = slots.len();
+                at = vec2(0.0, at.y + high + gap);
+                high = 0.0;
+            }
+            slots.push((c, Rect::at(at, vec2(w, 0.0))));
+            at.x += w + gap;
+            high = high.max(min.y);
+        }
+        slots[first..].iter_mut().for_each(|s| s.1.h = high);
+        (slots, at.y + high)
+    }
+}
+
+impl Widget for FlowContainer {
+    fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
+        let width = cx.expected_width(320.0);
+        vec2(cx.largest_min().x, self.slots(cx, width).1)
+    }
+
+    fn arrange(&mut self, cx: &mut Cx) {
+        let r = cx.rect();
+        for (c, slot) in self.slots(cx, r.w).0 {
+            cx.place_in(c, slot.translate(r.pos()));
         }
     }
 
@@ -356,11 +421,26 @@ impl<const V: bool> Widget for SplitContainer<V> {
     }
 }
 
-/// Lets its content be taller than itself and scrolls it.
-#[derive(Clone, Copy, Debug, Default)]
+/// Scrolls one child that is taller than itself, or wider with `horizontal`.
+#[derive(Clone, Copy, Debug)]
 pub struct ScrollContainer {
-    scroll: Scroll,
-    content: f32,
+    vertical: bool,
+    horizontal: bool,
+    down: Scroll,
+    across: Scroll,
+    content: Vec2,
+}
+
+impl Default for ScrollContainer {
+    fn default() -> Self {
+        ScrollContainer {
+            vertical: true,
+            horizontal: false,
+            down: Scroll::default(),
+            across: Scroll::sideways(),
+            content: Vec2::ZERO,
+        }
+    }
 }
 
 impl ScrollContainer {
@@ -368,45 +448,95 @@ impl ScrollContainer {
         Self::default()
     }
 
+    settings! {
+        /// Whether it scrolls up and down. If not, it is as high as its child needs.
+        vertical: bool, set_vertical, get_vertical;
+        /// Whether it scrolls sideways. If not, it is as wide as its child needs.
+        horizontal: bool, set_horizontal, get_horizontal;
+    }
+
     /// How far the content is scrolled, in pixels from the top.
     pub fn offset(&self) -> f32 {
-        self.scroll.offset
+        self.down.offset
+    }
+
+    /// How far the content is scrolled, in pixels from the left.
+    pub fn offset_x(&self) -> f32 {
+        self.across.offset
     }
 
     /// Scrolls to a position. It is kept within the content at the next layout.
     pub fn scroll_to(&mut self, offset: f32) {
-        self.scroll.offset = offset;
+        self.down.offset = offset;
+    }
+
+    /// Like [`ScrollContainer::scroll_to`], but sideways.
+    pub fn scroll_to_x(&mut self, offset: f32) {
+        self.across.offset = offset;
+    }
+
+    /// Room for the bars, along the right and the bottom edge.
+    fn bars(&self) -> Vec2 {
+        vec2(if self.vertical { BAR } else { 0.0 }, if self.horizontal { BAR } else { 0.0 })
     }
 }
 
 impl Widget for ScrollContainer {
     fn min_size(&mut self, cx: &mut Cx) -> Vec2 {
-        vec2(cx.largest_min().x + BAR, 40.0)
+        let (min, bars) = (cx.largest_min() + self.bars(), vec2(40.0, 40.0));
+        vec2(if self.horizontal { bars.x } else { min.x }, if self.vertical { bars.y } else { min.y })
     }
 
     fn arrange(&mut self, cx: &mut Cx) {
         let r = cx.rect();
-        self.content = cx.largest_min().y;
-        self.scroll.clamp(r.h, self.content);
+        let view = r.size() - self.bars();
+        self.content = cx.largest_min();
+        self.down.clamp(view.y, if self.vertical { self.content.y } else { 0.0 });
+        self.across.clamp(view.x, if self.horizontal { self.content.x } else { 0.0 });
+        let pos = r.pos() - vec2(self.across.offset, self.down.offset);
         for c in cx.children() {
-            let h = cx.min_of(c).y.max(r.h);
-            cx.place(c, Rect::new(r.x, r.y - self.scroll.offset, r.w - BAR, h));
+            let min = cx.min_of(c);
+            let w = if self.horizontal { min.x.max(view.x) } else { view.x };
+            cx.place(c, Rect::at(pos, vec2(w, min.y.max(view.y))));
         }
     }
 
     fn draw_over(&mut self, cx: &mut Cx, p: &mut Painter) {
-        self.scroll.draw(cx, p, cx.rect(), self.content);
+        let (r, bars) = (cx.rect(), self.bars());
+        if self.vertical {
+            self.down.draw(cx, p, Rect { h: r.h - bars.y, ..r }, self.content.y);
+        }
+        if self.horizontal {
+            self.across.draw(cx, p, Rect { w: r.w - bars.x, ..r }, self.content.x);
+        }
     }
 
     fn event(&mut self, cx: &mut Cx, e: &Event) -> bool {
-        let r = cx.rect();
+        let (r, bars) = (cx.rect(), self.bars());
         if let Event::Reveal(target) = e {
-            let top = target.y - r.y + self.scroll.offset;
-            self.scroll.show(top - 4.0, top + target.h + 4.0, r.h);
+            let view = r.size() - bars;
+            let from = target.pos() - r.pos() + vec2(self.across.offset, self.down.offset);
+            if self.vertical {
+                self.down.show(from.y - 4.0, from.y + target.h + 4.0, view.y);
+            }
+            if self.horizontal {
+                self.across.show(from.x - 4.0, from.x + target.w + 4.0, view.x);
+            }
             cx.relayout();
             return true;
         }
-        self.scroll.event(cx, e, r, self.content)
+        let mut e = e.clone();
+        if let Event::Wheel { delta, mods } = &mut e
+            && mods.shift
+            && self.horizontal
+            && delta.x == 0.0
+        {
+            *delta = vec2(delta.y, 0.0);
+        }
+        // Both always hear about it, since a bar also has to notice when the pointer leaves it.
+        let down = self.vertical && self.down.event(cx, &e, Rect { h: r.h - bars.y, ..r }, self.content.y);
+        let across = self.horizontal && self.across.event(cx, &e, Rect { w: r.w - bars.x, ..r }, self.content.x);
+        down || across
     }
 
     fn clips(&self) -> bool {

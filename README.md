@@ -81,7 +81,7 @@ Minimum sizes travel up the tree and rectangles come back down. A node never get
 | `min_size` | A lower limit on top of what the widget needs |
 | `anchor`, `anchor_margin` | Which edges to stick to, for children of a plain `Control` |
 
-Containers: `HBoxContainer`, `VBoxContainer`, `GridContainer`, `MarginContainer`, `PanelContainer`, `CenterContainer`, `HSplitContainer`, `VSplitContainer`, `ScrollContainer` and `TabContainer`. A `Control` places its children by their anchors.
+Containers: `HBoxContainer`, `VBoxContainer`, `GridContainer`, `FlowContainer`, `MarginContainer`, `PanelContainer`, `CenterContainer`, `HSplitContainer`, `VSplitContainer`, `ScrollContainer` and `TabContainer`. A `Control` places its children by their anchors.
 
 Widgets: `Label`, `Button`, `CheckBox`, `Switch`, `OptionButton`, `LineEdit`, `TextEdit`, `SpinBox`, `HSlider`, `VSlider`, `ProgressBar`, `ItemList`, `PopupMenu`, `TextureRect`, `IconRect`, `GlView`, `ColorRect`, `HSeparator` and `VSeparator`.
 

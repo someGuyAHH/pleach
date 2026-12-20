@@ -20,7 +20,7 @@ pub struct Page {
 }
 
 #[rustfmt::skip]
-pub const PAGES: [Page; 30] = [
+pub const PAGES: [Page; 31] = [
     Page { name: "Button", build: inputs::button, about: "Earn coins, then hire helpers to earn them for you. The second button is disabled until you can afford it." },
     Page { name: "CheckBox", build: inputs::check_box, about: "Tick things off. The box at the top ticks them all, and follows along when you do it one by one." },
     Page { name: "Switch", build: inputs::switch, about: "Each switch lights a lamp. The main switch disables the whole group at once." },
@@ -44,12 +44,13 @@ pub const PAGES: [Page; 30] = [
     Page { name: "HBoxContainer", build: containers::boxes::<false>, about: "Children side by side. Press one to let it take the spare room." },
     Page { name: "VBoxContainer", build: containers::boxes::<true>, about: "Children stacked up. Press one to let it take the spare room." },
     Page { name: "GridContainer", build: containers::grid, about: "Lights Out. A press flips a cell and its neighbours. Turn every light off." },
+    Page { name: "FlowContainer", build: containers::flow, about: "Cards that wrap. Drag the window narrower, or change how wide a card has to be." },
     Page { name: "MarginContainer", build: containers::margin, about: "Keeps space around what is inside it." },
     Page { name: "PanelContainer", build: containers::panel, about: "Draws a surface behind what is inside it, like these notes." },
     Page { name: "CenterContainer", build: containers::center, about: "Keeps what is inside it in the middle, whatever its size." },
     Page { name: "HSplitContainer", build: containers::splits::<false>, about: "Drag the handle between the two sides." },
     Page { name: "VSplitContainer", build: containers::splits::<true>, about: "Drag the handle between the two halves." },
-    Page { name: "ScrollContainer", build: containers::scroll, about: "Holds more than fits. Use the wheel, the bar or the buttons, or press Tab to walk through the rows." },
+    Page { name: "ScrollContainer", build: containers::scroll, about: "Holds more than fits. Use the wheel, the bar or the buttons, or press Tab to walk through the rows. The strip below goes sideways: use Shift and the wheel." },
     Page { name: "TabContainer", build: containers::tabs, about: "Order a pizza. The buttons below move between the same tabs." },
 ];
 

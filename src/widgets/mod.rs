@@ -12,8 +12,8 @@ mod text_field;
 
 pub use buttons::{Button, CheckBox, OptionButton, Switch};
 pub use containers::{
-    BoxContainer, CenterContainer, Control, GridContainer, HBoxContainer, HSplitContainer, MarginContainer,
-    PanelContainer, ScrollContainer, SplitContainer, TabContainer, VBoxContainer, VSplitContainer,
+    BoxContainer, CenterContainer, Control, FlowContainer, GridContainer, HBoxContainer, HSplitContainer,
+    MarginContainer, PanelContainer, ScrollContainer, SplitContainer, TabContainer, VBoxContainer, VSplitContainer,
 };
 pub use display::{ColorRect, HSeparator, IconRect, ImageFit, Label, ProgressBar, Separator, TextureRect, VSeparator};
 pub use gl_view::GlView;
