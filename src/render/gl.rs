@@ -19,13 +19,15 @@ use crate::{
     geom::{Color, Rect, Sides, Vec2},
     render::{
         atlas::Shelves,
+        shaders::Shaders,
         views::{GlLoader, Views},
     },
+    shader::{Material, Shader},
     text::TextSystem,
     widget::NodeId,
 };
 
-const VERTEX: &str = r#"#version 330 core
+pub(super) const VERTEX: &str = r#"#version 330 core
 layout(location = 0) in vec4 a_rect;
 layout(location = 1) in vec4 a_aux;
 layout(location = 2) in vec4 a_radii;
@@ -52,13 +54,44 @@ void main() {
 }
 "#;
 
-const FRAGMENT: &str = r#"#version 330 core
+/// What Pleach's own fragment shader and those of applications have in common.
+pub(super) const COMMON: &str = r#"#version 330 core
 in vec2 v_pos;
 in vec2 v_uv;
 flat in vec4 v_rect, v_aux, v_radii, v_params, v_clip, v_fill, v_border, v_fill2;
-uniform sampler2D u_atlas;
 uniform sampler2D u_image;
 out vec4 color;
+
+void pl_clip() {
+    if (any(lessThan(v_pos, v_clip.xy)) || any(greaterThanEqual(v_pos, v_clip.zw))) discard;
+}
+
+vec4 pl_premul(vec4 c) { return vec4(c.rgb * c.a, c.a); }
+
+// Signed distance to a rounded box. Radii run clockwise from the top left.
+float pl_box(vec2 p, vec2 half_size, vec4 radii) {
+    vec2 side = p.x < 0.0 ? radii.xw : radii.yz;
+    float r = min(p.y < 0.0 ? side.x : side.y, min(half_size.x, half_size.y));
+    vec2 q = abs(p) - half_size + r;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+
+// Puts the border over the colour of a box. `d` is the distance to its outline.
+vec4 pl_border(vec4 c, float d, vec2 p, vec2 half_size) {
+    if (v_params.w > 0.0) {
+        // Sides differ. One without a border moves out of the way, or its soft edge would show it.
+        vec4 w = mix(v_aux, vec4(-1.0), equal(v_aux, vec4(0.0)));
+        vec4 r = max(v_radii - max(w.xzzx, w.yyww), 0.0) * vec4(greaterThan(v_radii, vec4(0.0)));
+        float inner = pl_box(p - (w.xy - w.zw) * 0.5, half_size - (w.xy + w.zw) * 0.5, r);
+        return mix(c, pl_premul(v_border), clamp(inner + 0.5, 0.0, 1.0));
+    }
+    if (v_params.x > 0.0) return mix(c, pl_premul(v_border), clamp(d + v_params.x + 0.5, 0.0, 1.0));
+    return c;
+}
+"#;
+
+const FRAGMENT: &str = r#"
+uniform sampler2D u_atlas;
 
 // Letters match the screen pixel for pixel, unless they are scaled.
 vec4 letter() {
@@ -66,53 +99,43 @@ vec4 letter() {
     return texelFetch(u_atlas, ivec2(v_uv * vec2(textureSize(u_atlas, 0))), 0);
 }
 
-vec4 premul(vec4 c) { return vec4(c.rgb * c.a, c.a); }
-
-// Signed distance to a rounded box. Radii run clockwise from the top left.
-float box(vec2 p, vec2 half_size, vec4 radii) {
-    vec2 side = p.x < 0.0 ? radii.xw : radii.yz;
-    float r = min(p.y < 0.0 ? side.x : side.y, min(half_size.x, half_size.y));
-    vec2 q = abs(p) - half_size + r;
-    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
-}
-
 void main() {
-    if (any(lessThan(v_pos, v_clip.xy)) || any(greaterThanEqual(v_pos, v_clip.zw))) discard;
+    pl_clip();
     vec2 half_size = v_rect.zw * 0.5;
     vec2 p = v_pos - v_rect.xy - half_size;
     int kind = int(v_params.z);
     if (kind == 0) {
-        float d = box(p, half_size, v_radii);
-        vec4 c = premul(v_fill);
-        if (v_fill2 != v_fill) c = mix(c, premul(v_fill2), clamp(p.y / v_rect.w + 0.5, 0.0, 1.0));
-        if (v_params.w > 0.0) {
-            // Sides differ. One without a border moves out of the way, or its soft edge would show it.
-            vec4 w = mix(v_aux, vec4(-1.0), equal(v_aux, vec4(0.0)));
-            vec4 r = max(v_radii - max(w.xzzx, w.yyww), 0.0) * vec4(greaterThan(v_radii, vec4(0.0)));
-            float inner = box(p - (w.xy - w.zw) * 0.5, half_size - (w.xy + w.zw) * 0.5, r);
-            c = mix(c, premul(v_border), clamp(inner + 0.5, 0.0, 1.0));
-        } else if (v_params.x > 0.0) c = mix(c, premul(v_border), clamp(d + v_params.x + 0.5, 0.0, 1.0));
-        color = c * clamp(0.5 - d, 0.0, 1.0);
+        float d = pl_box(p, half_size, v_radii);
+        vec4 c = pl_premul(v_fill);
+        if (v_fill2 != v_fill) c = mix(c, pl_premul(v_fill2), clamp(p.y / v_rect.w + 0.5, 0.0, 1.0));
+        color = pl_border(c, d, p, half_size) * clamp(0.5 - d, 0.0, 1.0);
     } else if (kind == 1) {
-        float d = box(p, half_size, v_radii);
+        float d = pl_box(p, half_size, v_radii);
         float t = 1.0 - smoothstep(-v_params.y, v_params.y * 1.5, d);
-        color = premul(v_fill) * t * t;
+        color = pl_premul(v_fill) * t * t;
     } else if (kind == 2) {
-        color = premul(v_fill) * letter().a;
+        color = pl_premul(v_fill) * letter().a;
     } else if (kind == 3) {
-        color = premul(letter()) * v_fill.a;
+        color = pl_premul(letter()) * v_fill.a;
     } else if (kind == 4) {
         vec2 a = v_pos - v_aux.xy, b = v_aux.zw - v_aux.xy;
         float h = clamp(dot(a, b) / max(dot(b, b), 1e-6), 0.0, 1.0);
-        color = premul(v_fill) * clamp(0.5 + v_params.x * 0.5 - length(a - b * h), 0.0, 1.0);
+        color = pl_premul(v_fill) * clamp(0.5 + v_params.x * 0.5 - length(a - b * h), 0.0, 1.0);
     } else if (kind == 5) {
-        color = premul(texture(u_image, v_uv)) * v_fill.a;
-        if (v_radii != vec4(0.0)) color *= clamp(0.5 - box(p, half_size, v_radii), 0.0, 1.0);
+        color = pl_premul(texture(u_image, v_uv)) * v_fill.a;
+        if (v_radii != vec4(0.0)) color *= clamp(0.5 - pl_box(p, half_size, v_radii), 0.0, 1.0);
     } else {
         color = vec4(texture(u_image, v_uv).rgb, 1.0) * v_fill.a;
     }
 }
 "#;
+
+/// Quads that are drawn in one go.
+struct Batch {
+    image: Option<u64>,
+    material: Option<Material>,
+    range: Range<usize>,
+}
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -134,7 +157,7 @@ struct Quad {
     /// Texture coordinates, the two ends of a line, or borders that differ.
     aux: [f32; 4],
     radii: [f32; 4],
-    /// Border or line width, blur, kind, and 1.0 for letters that need smoothing or borders that differ.
+    /// Border or line width, blur (or the opacity of a box with a material), kind, and 1.0 for letters that need smoothing or borders that differ.
     params: [f32; 4],
     /// Left, top, right, bottom.
     clip: [f32; 4],
@@ -181,6 +204,7 @@ pub struct GlRenderer {
 
     images: HashMap<u64, Image>,
     views: Views,
+    shaders: Shaders,
     quads: Vec<Quad>,
 }
 
@@ -217,25 +241,8 @@ impl GlRenderer {
 
     unsafe fn with(gl: glow::Context, loader: Option<GlLoader>) -> crate::Result<Self> {
         unsafe {
-            let program = gl.create_program()?;
-            for (kind, source) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)] {
-                let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, source);
-                gl.compile_shader(shader);
-                if !gl.get_shader_compile_status(shader) {
-                    return Err(format!("shader error: {}", gl.get_shader_info_log(shader)).into());
-                }
-                gl.attach_shader(program, shader);
-                // Only marked for deletion; it goes away together with the program.
-                gl.delete_shader(shader);
-            }
-            gl.link_program(program);
-            if !gl.get_program_link_status(program) {
-                return Err(format!("shader link error: {}", gl.get_program_info_log(program)).into());
-            }
+            let program = link(&gl, VERTEX, &[COMMON, FRAGMENT].concat())?;
             gl.use_program(Some(program));
-            gl.uniform_1_i32(gl.get_uniform_location(program, "u_atlas").as_ref(), 0);
-            gl.uniform_1_i32(gl.get_uniform_location(program, "u_image").as_ref(), 1);
 
             let (vao, vbo) = (gl.create_vertex_array()?, gl.create_buffer()?);
             gl.bind_vertex_array(Some(vao));
@@ -261,6 +268,7 @@ impl GlRenderer {
                 overflow: false,
                 images: HashMap::new(),
                 views: Views::new(loader),
+                shaders: Shaders::default(),
                 quads: Vec::new(),
                 gl,
             })
@@ -290,7 +298,8 @@ impl GlRenderer {
         }
         unsafe {
             self.views.update(&self.gl, list, scale);
-            self.draw(&batches, size);
+            self.draw(&batches, size, scale, list.time);
+            self.shaders.clean_up(&self.gl, false);
         }
         let gl = &self.gl;
         self.images.retain(|_, i| {
@@ -318,7 +327,12 @@ impl GlRenderer {
         self.views.take_failures()
     }
 
-    unsafe fn draw(&self, batches: &[(Option<u64>, Range<usize>)], size: (u32, u32)) {
+    /// The shaders with mistakes, and what those are.
+    pub(crate) fn take_shader_failures(&mut self) -> Vec<(Shader, String)> {
+        self.shaders.take_failures()
+    }
+
+    unsafe fn draw(&self, batches: &[Batch], size: (u32, u32), scale: f32, time: f32) {
         let gl = &self.gl;
         unsafe {
             gl.viewport(0, 0, size.0 as i32, size.1 as i32);
@@ -338,7 +352,13 @@ impl GlRenderer {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&self.quads), glow::STREAM_DRAW);
             gl.active_texture(glow::TEXTURE1);
-            for (image, range) in batches {
+            let mut own = true;
+            for Batch { image, material, range } in batches {
+                let bound = material.as_ref().is_some_and(|m| self.shaders.bind(gl, m, size, scale, time));
+                if !bound && !own {
+                    gl.use_program(Some(self.program));
+                }
+                own = !bound;
                 let find = |id| self.images.get(&id).map(|i| i.texture).or_else(|| self.views.texture(id));
                 let texture = image.and_then(find);
                 gl.bind_texture(glow::TEXTURE_2D, texture);
@@ -367,11 +387,17 @@ impl GlRenderer {
     }
 
     /// Fills `quads` and splits them wherever the bound image changes.
-    fn build(&mut self, list: &DrawList, text: &mut TextSystem, s: f32) -> Vec<(Option<u64>, Range<usize>)> {
+    fn build(&mut self, list: &DrawList, text: &mut TextSystem, s: f32) -> Vec<Batch> {
         self.quads.clear();
         self.overflow = false;
-        let mut batches: Vec<(Option<u64>, Range<usize>)> = vec![(None, 0..0)];
+        let mut batches = vec![Batch { image: None, material: None, range: 0..0 }];
         for item in &list.items {
+            let material = match &item.shape {
+                Shape::Box { material, .. } | Shape::Image { material, .. } => material.as_ref(),
+                _ => None,
+            };
+            let material = material.filter(|m| unsafe { self.shaders.prepare(&self.gl, &m.shader) });
+            self.use_material(&mut batches, material);
             let clip = edges(item.clip, s);
             let quad = |kind: Kind, rect: Rect, fill: Color| Quad {
                 rect: [rect.x * s, rect.y * s, rect.w * s, rect.h * s],
@@ -381,8 +407,10 @@ impl GlRenderer {
                 ..Quad::default()
             };
             match &item.shape {
-                Shape::Box { rect, radii, fill, gradient, border, border_width } => {
-                    let mut q = quad(Kind::Box, *rect, *fill);
+                Shape::Box { rect, radii, fill, gradient, border, border_width, alpha, .. } => {
+                    // A shader gets the plain colours, and fades what it makes of them.
+                    let shown = |c: Color| if material.is_some() { c } else { c.fade(*alpha) };
+                    let mut q = quad(Kind::Box, *rect, shown(*fill));
                     q.radii = radii.map(|r| r * s);
                     let w = border_width.map(|w| (w * s).round());
                     if w == Sides::all(w.left) {
@@ -390,8 +418,11 @@ impl GlRenderer {
                     } else {
                         (q.aux, q.params[3]) = ([w.left, w.top, w.right, w.bottom], 1.0);
                     }
-                    q.fill2 = bytes(gradient.unwrap_or(*fill));
-                    q.border = bytes(*border);
+                    q.fill2 = bytes(shown(gradient.unwrap_or(*fill)));
+                    q.border = bytes(border.fade(*alpha));
+                    if material.is_some() {
+                        q.params[1] = *alpha;
+                    }
                     self.quads.push(q);
                 }
                 Shape::Shadow { rect, radii, blur, color } => {
@@ -409,7 +440,7 @@ impl GlRenderer {
                     q.params[0] = width * s;
                     self.quads.push(q);
                 }
-                Shape::Image { rect, texture, uv, radii, alpha } => {
+                Shape::Image { rect, texture, uv, radii, alpha, .. } => {
                     self.upload(texture);
                     let (size, seen) = (rect.size() * s, texture.size());
                     if size.x < uv.w * seen.x * 0.5 || size.y < uv.h * seen.y * 0.5 {
@@ -475,18 +506,29 @@ impl GlRenderer {
                 }
             }
         }
-        batches.last_mut().expect("starts with one").1.end = self.quads.len();
+        batches.last_mut().expect("starts with one").range.end = self.quads.len();
         batches
     }
 
-    /// Starts another batch if the current one already uses a different texture.
-    fn use_texture(&self, batches: &mut Vec<(Option<u64>, Range<usize>)>, id: u64) {
+    /// Starts another batch if the current one has a different material.
+    fn use_material(&self, batches: &mut Vec<Batch>, material: Option<&Material>) {
         let last = batches.last_mut().expect("starts with one");
-        if last.0.is_some_and(|i| i != id) {
-            last.1.end = self.quads.len();
-            batches.push((None, self.quads.len()..0));
+        if last.material.as_ref() != material {
+            let at = self.quads.len();
+            last.range.end = at;
+            batches.push(Batch { image: None, material: material.cloned(), range: at..at });
         }
-        batches.last_mut().expect("just pushed").0 = Some(id);
+    }
+
+    /// Starts another batch if the current one already uses a different texture.
+    fn use_texture(&self, batches: &mut Vec<Batch>, id: u64) {
+        let last = batches.last_mut().expect("starts with one");
+        if last.image.is_some_and(|i| i != id) {
+            let (at, material) = (self.quads.len(), last.material.clone());
+            last.range.end = at;
+            batches.push(Batch { image: None, material, range: at..at });
+        }
+        batches.last_mut().expect("just pushed").image = Some(id);
     }
 
     fn glyph(&mut self, text: &mut TextSystem, key: CacheKey) -> Option<Glyph> {
@@ -606,12 +648,44 @@ impl Drop for GlRenderer {
     fn drop(&mut self) {
         unsafe {
             self.views.clean_up(&self.gl, true);
+            self.shaders.clean_up(&self.gl, true);
             self.gl.delete_program(self.program);
             self.gl.delete_vertex_array(self.vao);
             self.gl.delete_buffer(self.vbo);
             self.gl.delete_texture(self.atlas);
             self.images.values().for_each(|i| self.gl.delete_texture(i.texture));
         }
+    }
+}
+
+/// Builds a program and sets up its textures.
+pub(super) unsafe fn link(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<glow::Program, String> {
+    unsafe {
+        let program = gl.create_program()?;
+        let fail = |e: String| {
+            gl.delete_program(program);
+            Err(e)
+        };
+        for (kind, source) in [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, fragment)] {
+            let shader = gl.create_shader(kind)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            let (works, log) = (gl.get_shader_compile_status(shader), gl.get_shader_info_log(shader));
+            gl.attach_shader(program, shader);
+            // Only marked for deletion; it goes away together with the program.
+            gl.delete_shader(shader);
+            if !works {
+                return fail(format!("shader error: {log}"));
+            }
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            return fail(format!("shader link error: {}", gl.get_program_info_log(program)));
+        }
+        gl.use_program(Some(program));
+        gl.uniform_1_i32(gl.get_uniform_location(program, "u_atlas").as_ref(), 0);
+        gl.uniform_1_i32(gl.get_uniform_location(program, "u_image").as_ref(), 1);
+        Ok(program)
     }
 }
 

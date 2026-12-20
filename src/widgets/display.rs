@@ -8,6 +8,7 @@ use crate::{
     geom::{Color, Rect, Vec2, vec2},
     images::{ImageSource, Need, Picture},
     layout::Align,
+    shader::Material,
     signal::Signal,
     theme::{Part, State, Style},
     widget::Widget,
@@ -98,6 +99,7 @@ pub struct TextureRect {
     source: Option<ImageSource>,
     fit: ImageFit,
     radius: f32,
+    material: Option<Material>,
     /// What the source gave. Its texture is also in `texture`.
     picture: Option<Picture>,
     /// Whether a signal has told how loading went.
@@ -127,6 +129,8 @@ impl TextureRect {
         fit: ImageFit, set_fit, get_fit;
         /// How round the corners of the picture are.
         radius: f32, set_radius, get_radius;
+        /// A shader that makes something else of the picture.
+        into material: Option<Material>, set_material, get_material;
     }
 
     pub fn texture(mut self, v: impl Into<Option<Texture>>) -> Self {
@@ -136,7 +140,7 @@ impl TextureRect {
 
     /// Takes the place of the source.
     pub fn set_texture(&mut self, v: impl Into<Option<Texture>>) {
-        *self = TextureRect { texture: v.into(), fit: self.fit, radius: self.radius, ..Self::default() };
+        *self = TextureRect { texture: v.into(), ..self.empty() };
     }
 
     /// What is shown right now, also if it came from the source.
@@ -153,8 +157,14 @@ impl TextureRect {
     pub fn set_source(&mut self, v: impl Into<Option<ImageSource>>) {
         let source = v.into();
         if source.is_none() || source != self.source {
-            *self = TextureRect { source, fit: self.fit, radius: self.radius, ..Self::default() };
+            *self = TextureRect { source, ..self.empty() };
         }
+    }
+
+    /// The same settings without a picture.
+    fn empty(&mut self) -> Self {
+        let material = self.material.take();
+        TextureRect { fit: self.fit, radius: self.radius, material, ..Self::default() }
     }
 
     pub fn get_source(&self) -> &Option<ImageSource> {
@@ -217,7 +227,7 @@ impl TextureRect {
             ImageFit::Contain => (r.centered(size * sx.min(sy)), full),
             ImageFit::Cover => (r, full.centered(vec2(sx / sx.max(sy), sy / sx.max(sy)))),
         };
-        p.rounded_image(rect, t, uv, [self.radius; 4]);
+        p.rounded_image(rect, t, uv, [self.radius; 4], self.material.as_ref());
     }
 }
 

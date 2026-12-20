@@ -82,6 +82,7 @@ impl Headless {
             gl.delete_renderbuffer(target);
             self.renderer.presented();
             ui.views_failed(self.renderer.take_failures());
+            ui.shaders_failed(self.renderer.take_shader_failures());
             let mut img = image::RgbaImage::from_raw(w, h, data).ok_or("wrong image size")?;
             image::imageops::flip_vertical_in_place(&mut img);
             Ok(img)

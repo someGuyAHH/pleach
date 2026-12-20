@@ -289,6 +289,34 @@ text = accent
 
 A line that starts with `#` is a comment. A mistake gives an error with the number of its line.
 
+### Shaders
+
+A `Shader` is a function in GLSL that decides the colour of every pixel of a box or a picture. A `Material` is a shader with values for its uniforms. Put it in a style, for one node or in a theme, or give it to a `TextureRect`:
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui, parent: NodeId) {
+    let waves = Shader::new(
+        "uniform vec3 tint;
+
+        vec4 paint(vec2 uv, vec4 base) {
+            float wave = 0.5 + 0.5 * sin(uv.x * 6.0 + time);
+            return vec4(mix(base.rgb, tint, wave * 0.4), base.a);
+        }",
+    );
+    let material = Material::new(&waves).set("tint", Color::hex(0xff2e2e));
+    let banner = StyleOverride { material: Some(material), ..StyleOverride::default() };
+    ui.add(parent, PanelContainer::new().style(banner));
+}
+```
+
+`uv` goes from 0 at the top left to 1 at the bottom right, and `base` is the colour without the shader. There is also `size`, in logical pixels, and `time`, in seconds. Round corners, borders, clipping and fading still work as usual.
+
+A shader that uses `time` is drawn at the full frame rate while it can be seen. It stands still while the window is minimised or motion is off. For fewer frames, or to pause it, use a uniform of your own instead of `time`, and change it from a timer.
+
+If a shader has a mistake, the normal colours are drawn and `ui.on_shader_error` tells what is wrong. `ui.set_shader` gives a shader new code while it is in use, and keeps the old code if the new one does not work. With `ui.watch_file`, that happens whenever you save it.
+
 The default font is Atkinson Hyperlegible Next, which is included.
 
 Letters that the theme's font does not have come from the fonts installed on the computer. Finding them can take seconds the first time, so that happens on another thread: those letters stay blank until then, and the rest of the window goes on. If you expect such text, for example Japanese titles, call `ui.load_system_fonts()` at the start.
@@ -388,6 +416,8 @@ assert!(t.ui[check].get_on());
 - All rows of a `VirtualList` have the same height. Past about 200,000 rows it no longer scrolls pixel by pixel.
 - What is dragged can only be dropped on a `VirtualList`, and not in another window or application.
 - Pictures from an `ImageSource` are not animated, and there is no network code: download files yourself.
+- A shader sees its own box or picture, not what is behind it. Every switch to another material costs a draw call.
+- Theme files cannot name shaders. Set those from code.
 - One window per application. Menus, dialogs and tooltips are drawn inside it, so they cannot reach past its edge.
 - No screen reader support or right-to-left editing.
 - Parts of a node that overlap show through each other while it fades. Text in a scaled node is a little soft.

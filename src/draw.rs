@@ -11,6 +11,7 @@ use crate::{
     images,
     motion::{Look, Placement},
     render::GlSurface,
+    shader::Material,
     text::TextLayout,
     theme::Style,
 };
@@ -118,6 +119,10 @@ pub enum Shape {
         gradient: Option<Color>,
         border: Color,
         border_width: Sides,
+        /// Turns `fill` and `gradient` into something else.
+        material: Option<Material>,
+        /// How opaque all of it is. With a material, the colours do not have this in them yet.
+        alpha: f32,
     },
     Shadow {
         rect: Rect,
@@ -152,6 +157,7 @@ pub enum Shape {
         uv: Rect,
         radii: [f32; 4],
         alpha: f32,
+        material: Option<Material>,
     },
     /// What a [`GlView`](crate::GlView) shows.
     /// Drawn at the size of `layout` and stretched to `rect`, which differ
@@ -210,6 +216,8 @@ pub struct DrawItem {
 #[derive(Clone, Default)]
 pub struct DrawList {
     pub items: Vec<DrawItem>,
+    /// For shaders, in seconds.
+    pub time: f32,
 }
 
 /// Records shapes into a [`DrawList`]. Widgets get one in [`Widget::draw`](crate::Widget::draw).
@@ -222,11 +230,20 @@ pub struct Painter {
     pub(crate) dimmed: bool,
     /// Where the looks of the current node and those around it put things.
     placement: Placement,
+    /// Whether a shader that uses the time is in sight.
+    pub(crate) lively: bool,
 }
 
 impl Painter {
     pub(crate) fn new(area: Rect) -> Self {
-        Painter { list: DrawList::default(), clips: vec![area], alpha: 1.0, dimmed: false, placement: Placement::NONE }
+        Painter {
+            list: DrawList::default(),
+            clips: vec![area],
+            alpha: 1.0,
+            dimmed: false,
+            placement: Placement::NONE,
+            lively: false,
+        }
     }
 
     /// The area that can be drawn in, in the same coordinates as [`Cx::rect`](crate::Cx::rect).
@@ -276,6 +293,10 @@ impl Painter {
             if self.placement != Placement::NONE {
                 shape.place(self.placement);
             }
+            if let Shape::Box { material: Some(m), rect, .. } | Shape::Image { material: Some(m), rect, .. } = &shape {
+                let seen = rect.intersect(clip);
+                self.lively |= m.shader.0.uses_time.get() && seen.w > 0.0 && seen.h > 0.0;
+            }
             self.list.items.push(DrawItem { shape, clip });
         }
     }
@@ -286,25 +307,32 @@ impl Painter {
     }
 
     pub fn rounded(&mut self, rect: Rect, radii: [f32; 4], fill: Color, border: Color, border_width: f32) {
-        self.framed(rect, radii, (fill, None), border, border_width.into());
+        let style = Style { fill, border, border_width: border_width.into(), ..Style::default() };
+        self.framed(rect, radii, &style);
     }
 
-    fn framed(&mut self, r: Rect, radii: [f32; 4], fill: (Color, Option<Color>), border: Color, border_width: Sides) {
+    fn framed(&mut self, rect: Rect, radii: [f32; 4], s: &Style) {
         let alpha = self.alpha;
-        let (fill, gradient, border) = (fill.0.fade(alpha), fill.1.map(|c| c.fade(alpha)), border.fade(alpha));
-        let filled = fill.a > 0 || gradient.is_some_and(|c| c.a > 0);
-        if r.w > 0.0 && r.h > 0.0 && (filled || (border.a > 0 && border_width != Sides::default())) {
-            self.push(Shape::Box { rect: r, radii, fill, gradient, border, border_width });
+        let seen = |c: Color| c.fade(alpha).a > 0;
+        let filled = seen(s.fill) || s.gradient.is_some_and(seen) || (s.material.is_some() && alpha > 0.0);
+        if rect.w > 0.0 && rect.h > 0.0 && (filled || (seen(s.border) && s.border_width != Sides::default())) {
+            let Style { mut fill, mut gradient, mut border, border_width, .. } = *s;
+            let (material, mut alpha) = (s.material.clone(), alpha);
+            if material.is_none() {
+                (fill, gradient, border) = (fill.fade(alpha), gradient.map(|c| c.fade(alpha)), border.fade(alpha));
+                alpha = 1.0;
+            }
+            self.push(Shape::Box { rect, radii, fill, gradient, border, border_width, material, alpha });
         }
     }
 
     /// Draws the background and border of a [`Style`].
     pub fn style(&mut self, rect: Rect, s: &Style) {
-        if let Some(c) = s.shadow {
+        if let Some(c) = &s.shadow {
             let radii = s.radius.map(|r| if r > 0.0 { (r + c.spread).max(0.0) } else { 0.0 });
             self.cast(rect.inset(-c.spread).translate(c.offset), radii.into(), c.blur, c.color);
         }
-        self.framed(rect, s.radius.into(), (s.fill, s.gradient), s.border, s.border_width);
+        self.framed(rect, s.radius.into(), s);
         if s.lip > 0.0 {
             let inner = rect.inset_by(s.border_width);
             let [.., right, left] = <[f32; 4]>::from(s.radius.inside(s.border_width.bottom));
@@ -348,12 +376,20 @@ impl Painter {
     }
 
     pub fn image(&mut self, rect: Rect, texture: &Texture, uv: Rect) {
-        self.rounded_image(rect, texture, uv, [0.0; 4]);
+        self.rounded_image(rect, texture, uv, [0.0; 4], None);
     }
 
-    /// Like [`Painter::image`], with round corners.
-    pub fn rounded_image(&mut self, rect: Rect, texture: &Texture, uv: Rect, radii: [f32; 4]) {
-        self.push(Shape::Image { rect, texture: texture.clone(), uv, radii, alpha: self.alpha });
+    /// Like [`Painter::image`], with round corners and a material.
+    pub fn rounded_image(
+        &mut self,
+        rect: Rect,
+        texture: &Texture,
+        uv: Rect,
+        radii: [f32; 4],
+        material: Option<&Material>,
+    ) {
+        let (texture, material) = (texture.clone(), material.cloned());
+        self.push(Shape::Image { rect, texture, uv, radii, alpha: self.alpha, material });
     }
 
     pub(crate) fn view(&mut self, rect: Rect, surface: &GlSurface) {

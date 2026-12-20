@@ -4,6 +4,7 @@ use std::{collections::HashMap, fmt, rc::Rc, time::Duration};
 
 use crate::{
     geom::{Color, Corners, Sides, Vec2, vec2},
+    shader::Material,
     text::{DEFAULT_FONT, Font},
     theme_file::{self, ThemeError},
 };
@@ -136,7 +137,7 @@ impl From<Color> for Shadow {
 }
 
 /// How to draw one part in one state.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
     pub fill: Color,
     /// Lets `fill` change into this colour from top to bottom.
@@ -150,13 +151,15 @@ pub struct Style {
     /// Height of the darker strip along the bottom edge.
     pub lip: f32,
     pub shadow: Option<Shadow>,
+    /// A shader that makes something else of `fill` and `gradient`.
+    pub material: Option<Material>,
     pub text: Color,
     pub bold: bool,
     pub font_size: f32,
 }
 
 /// Per-node changes applied on top of the theme. Unset fields keep the theme's value.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StyleOverride {
     /// Also takes away the gradient, if the theme has one here.
     pub fill: Option<Color>,
@@ -166,6 +169,7 @@ pub struct StyleOverride {
     pub radius: Option<Corners>,
     pub padding: Option<Sides>,
     pub shadow: Option<Shadow>,
+    pub material: Option<Material>,
     pub text: Option<Color>,
     pub bold: Option<bool>,
     pub font_size: Option<f32>,
@@ -182,6 +186,9 @@ impl StyleOverride {
         s.radius = self.radius.unwrap_or(s.radius);
         s.padding = self.padding.unwrap_or(s.padding);
         s.shadow = self.shadow.or(s.shadow);
+        if self.material.is_some() {
+            s.material = self.material.clone();
+        }
         s.text = self.text.unwrap_or(s.text);
         s.bold = self.bold.unwrap_or(s.bold);
         s.font_size = self.font_size.unwrap_or(s.font_size);

@@ -47,6 +47,9 @@ fn rendering() {
     boxes_are_exact(&mut gpu);
     styled_boxes_are_exact(&mut gpu);
     shadows_go_where_they_are_told(&mut gpu);
+    shaders_paint_boxes(&mut gpu);
+    shaders_paint_pictures(&mut gpu);
+    a_broken_shader_leaves_the_normal_look(&mut gpu);
     text_leaves_ink_where_it_should(&mut gpu);
     images_keep_their_colours(&mut gpu);
     clipping_is_exact(&mut gpu);
@@ -159,6 +162,105 @@ fn shadows_go_where_they_are_told(gpu: &mut Headless) {
     let dark = |x, y| pixel(&img, x, y).r < 40;
     assert!(dark(80, 50) && dark(91, 50) && dark(80, 28), "moved to the right and larger than the box");
     assert_eq!([pixel(&img, 20, 50), pixel(&img, 50, 15)], [PANEL; 2]);
+}
+
+fn material(source: &str) -> Material {
+    Material::new(&Shader::new(source))
+}
+
+/// A window of 40 by 40 with one box in it, 5 pixels from every side.
+fn painted(gpu: &mut Headless, s: Style) -> Image {
+    let mut t = Harness::new(40.0, 40.0);
+    let root = t.ui.root();
+    t.ui.add(root, Painted(s));
+    let img = gpu.capture(&mut t.ui).unwrap();
+    assert_eq!(pixel(&img, 2, 2), PANEL, "nothing outside of it");
+    img
+}
+
+struct Painted(Style);
+
+impl Widget for Painted {
+    fn draw(&mut self, _: &mut Cx, p: &mut Painter) {
+        p.style(Rect::new(5.0, 5.0, 30.0, 30.0), &self.0);
+    }
+}
+
+fn shaders_paint_boxes(gpu: &mut Headless) {
+    // Where it is, how large the box is, and the colour the theme has there.
+    let m = material("vec4 paint(vec2 uv, vec4 base) { return vec4(uv, size.x / 60.0, 1.0); }");
+    let img = painted(gpu, Style { border_width: 2.0.into(), material: Some(m), radius: 8.0.into(), ..plain() });
+    assert_eq!((pixel(&img, 5, 5), pixel(&img, 5, 20)), (PANEL, BLUE), "corners and border stay");
+    assert!(close(pixel(&img, 20, 20), Color::rgb(132, 132, 128)), "{:?}", pixel(&img, 20, 20));
+    assert!(close(pixel(&img, 30, 10), Color::rgb(217, 47, 128)), "{:?}", pixel(&img, 30, 10));
+    let m = material("vec4 paint(vec2 uv, vec4 base) { return vec4(base.bgr, base.a * 0.5); }");
+    let img = painted(gpu, Style { fill: RED, material: Some(m), ..Style::default() });
+    assert!(close(pixel(&img, 20, 20), PANEL.mix(BLUE, 0.5)), "half of it shows through");
+
+    // Values of every kind, with a shader that two boxes share.
+    let shader = Shader::new(
+        "uniform float a; uniform vec2 b; uniform vec4 c; uniform vec3 d; uniform int n;
+        vec4 paint(vec2 uv, vec4 base) { return vec4(a + float(n) * 0.2, b.y, c.b * d.r, c.a); }",
+    );
+    let m = Material::new(&shader).set("a", 0.2).set("b", vec2(0.0, 0.4)).set("c", BLUE).set("d", RED).set("n", 2.0);
+    let img = painted(gpu, Style { material: Some(m.clone()), ..Style::default() });
+    assert!(close(pixel(&img, 20, 20), Color::rgb(153, 102, 255)), "{:?}", pixel(&img, 20, 20));
+    let m = m.set("a", 0.0).set("nothing", 1.0);
+    let img = painted(gpu, Style { material: Some(m), ..Style::default() });
+    assert!(close(pixel(&img, 20, 20), Color::rgb(102, 102, 255)), "{:?}", pixel(&img, 20, 20));
+
+    // A node that fades, and normal things drawn before and after.
+    let mut t = Harness::new(60.0, 20.0);
+    let root = t.ui.root();
+    let row = t.ui.add(root, HBoxContainer::new().gap(0.0));
+    let m = material("vec4 paint(vec2 uv, vec4 base) { return vec4(0.0, 0.0, 1.0, 1.0); }");
+    let style = StyleOverride { material: Some(m), border_width: Some(0.0.into()), ..StyleOverride::default() };
+    t.ui.add(row, ColorRect::new(RED).h_expand(true));
+    let mid = t.ui.add(row, PanelContainer::new().style(style).h_expand(true));
+    t.ui.add(row, ColorRect::new(RED).h_expand(true));
+    t.ui.set_look(mid, Look { opacity: 0.5, ..Look::default() });
+    let img = gpu.capture(&mut t.ui).unwrap();
+    assert_eq!((pixel(&img, 10, 10), pixel(&img, 50, 10)), (RED, RED));
+    assert!(close(pixel(&img, 30, 10), PANEL.mix(BLUE, 0.5)), "{:?}", pixel(&img, 30, 10));
+}
+
+fn shaders_paint_pictures(gpu: &mut Headless) {
+    let mut t = Harness::new(40.0, 40.0);
+    let root = t.ui.root();
+    let texture = Texture::from_rgba(1, 1, vec![200, 100, 0, 255]);
+    let m = material("vec4 paint(vec2 uv, vec4 base) { return uv.y < 0.5 ? base : vec4(vec3(base.g), base.a); }");
+    t.ui.add(root, TextureRect::new(texture).fit(ImageFit::Stretch).radius(10.0).material(m));
+    let img = gpu.capture(&mut t.ui).unwrap();
+    assert_eq!(pixel(&img, 0, 0), PANEL);
+    assert_eq!(pixel(&img, 20, 10), Color::rgb(200, 100, 0));
+    assert_eq!(pixel(&img, 20, 30), Color::rgb(100, 100, 100));
+}
+
+fn a_broken_shader_leaves_the_normal_look(gpu: &mut Headless) {
+    let good = "vec4 paint(vec2 uv, vec4 base) { return vec4(0.0, 0.0, 1.0, 1.0); }";
+    let bad = "vec4 paint(vec2 uv, vec4 base) {\n    return nonsense;\n}";
+    let mut t = Harness::new(40.0, 40.0);
+    t.ui.insert_state(Vec::<String>::new());
+    t.ui.on_shader_error(|ui, _, message| {
+        let message = message.to_owned();
+        ui.state_mut::<Vec<String>>().push(message);
+    });
+    let shader = Shader::new(bad);
+    let root = t.ui.root();
+    t.ui.add(root, Painted(Style { fill: RED, material: Some(Material::new(&shader)), ..Style::default() }));
+    let mut look = |t: &mut Harness| {
+        let img = gpu.capture(&mut t.ui).unwrap();
+        (pixel(&img, 20, 20), t.ui.state::<Vec<String>>().len())
+    };
+    assert_eq!(look(&mut t), (RED, 1));
+    assert_eq!(look(&mut t), (RED, 1), "told once");
+    let message = t.ui.state::<Vec<String>>()[0].clone();
+    assert!(message.contains("nonsense") && message.contains('2'), "{message}");
+    t.ui.set_shader(&shader, good);
+    assert!(t.ui.needs_redraw());
+    assert_eq!(look(&mut t), (BLUE, 1));
+    t.ui.set_shader(&shader, bad);
+    assert_eq!(look(&mut t), (BLUE, 2), "the last one that worked stays");
 }
 
 fn text_leaves_ink_where_it_should(gpu: &mut Headless) {

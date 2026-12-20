@@ -167,19 +167,20 @@ fn progress(start: Instant, now: Instant, time: Duration) -> f32 {
 }
 
 /// Something a widget draws that follows its target smoothly.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // Most of them are styles.
 pub(crate) enum Value {
     Number(f32),
     Style(Style),
 }
 
 impl Value {
-    fn mix(self, o: Value, t: f32) -> Value {
+    fn mix(&self, o: &Value, t: f32) -> Value {
         match (self, o) {
-            _ if t >= 1.0 => o,
-            (Value::Number(a), Value::Number(b)) => Value::Number(mix(a, b, t)),
-            (Value::Style(a), Value::Style(b)) => Value::Style(mix_styles(&a, &b, t)),
-            _ => o,
+            _ if t >= 1.0 => o.clone(),
+            (Value::Number(a), Value::Number(b)) => Value::Number(mix(*a, *b, t)),
+            (Value::Style(a), Value::Style(b)) => Value::Style(mix_styles(a, b, t)),
+            _ => o.clone(),
         }
     }
 }
@@ -199,6 +200,10 @@ fn mix_styles(a: &Style, b: &Style, t: f32) -> Style {
             })
         }
     };
+    let material = match (&a.material, &b.material) {
+        (Some(a), Some(b)) => Some(a.mix(b, t)),
+        _ => b.material.clone(),
+    };
     let gradient = match (a.gradient, b.gradient) {
         (None, None) => None,
         (x, y) => Some(blend(x.unwrap_or(a.fill), y.unwrap_or(b.fill), t)),
@@ -212,6 +217,7 @@ fn mix_styles(a: &Style, b: &Style, t: f32) -> Style {
         padding: b.padding,
         lip: mix(a.lip, b.lip, t),
         shadow,
+        material,
         text: blend(a.text, b.text, t),
         // Letters of another size would move everything around them.
         bold: b.bold,
@@ -241,23 +247,23 @@ pub(crate) struct Smooth {
 
 impl Smooth {
     pub fn new(key: (&'static str, usize), to: Value) -> Self {
-        Smooth { key, from: to, to, start: None, frame: 0 }
+        Smooth { key, from: to.clone(), to, start: None, frame: 0 }
     }
 
     /// The value to draw, and whether it is still moving. Jumps if it was not drawn in the last frame.
     pub fn step(&mut self, to: Value, now: Instant, time: Duration, frame: u64) -> (Value, bool) {
         if std::mem::replace(&mut self.frame, frame) + 1 < frame {
-            (self.from, self.to, self.start) = (to, to, None);
+            (self.from, self.to, self.start) = (to.clone(), to.clone(), None);
         }
         let at = |s: &Self| s.start.map_or(1.0, |start| Ease::Out.at(progress(start, now, time)));
         if to != self.to {
-            (self.from, self.to, self.start) = (self.from.mix(self.to, at(self)), to, Some(now));
+            (self.from, self.to, self.start) = (self.from.mix(&self.to, at(self)), to.clone(), Some(now));
         }
         let t = at(self);
         if t >= 1.0 {
             self.start = None;
         }
-        (self.from.mix(to, t), self.start.is_some())
+        (self.from.mix(&to, t), self.start.is_some())
     }
 }
 

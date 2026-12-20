@@ -86,7 +86,7 @@ impl Cx<'_> {
     pub(crate) fn smooth_style_at(&mut self, key: &'static str, index: usize, target: Style) -> Style {
         match self.ui.smooth(self.id, (key, index), Value::Style(target)) {
             Value::Style(s) => s,
-            Value::Number(_) => target,
+            Value::Number(_) => unreachable!("`{key}` is used for a number as well"),
         }
     }
 

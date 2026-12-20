@@ -51,7 +51,7 @@ Chain these after the widget's own settings, or use them as fields in `scene!`. 
 | `anchor` | `TopLeft`, `0.0` | Place inside a [Control](#control). Chained, it also takes the margin: `.anchor(Anchor::Center, 0.0)`. In `scene!`, the margin is a separate field, `anchor_margin` |
 | `variation` | empty | A named look from the theme |
 | `tooltip` | empty | Text shown when the pointer rests on the node |
-| `style` | no changes | A `StyleOverride` for this node only |
+| `style` | no changes | A `StyleOverride` for this node only, also with a shader as its `material` |
 
 The pointer passes straight through labels, pictures, separators, progress bars and most containers, so a tooltip on one of those never shows for that node itself. A tooltip on a container does show while the pointer is over a button or other input inside it.
 
@@ -631,6 +631,7 @@ Shows a picture.
 | `source` | optional `ImageSource`, takes the place of `texture` | `None` |
 | `fit` | `ImageFit` | `ImageFit::Cover` |
 | `radius` | `f32`, how round the corners are | `0.0` |
+| `material` | optional `Material`, a shader that changes the picture | none |
 
 - **Create:** `TextureRect::new(texture)`, or `TextureRect::from_source(source)` to load in the background.
 - **Make a texture:** `Texture::load(path)`, `Texture::from_png(bytes)` or `Texture::from_rgba(width, height, bytes)`. Files can be PNG, JPEG or WebP. Add `.pixelated()` to keep pixel art sharp.

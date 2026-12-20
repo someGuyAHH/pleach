@@ -27,6 +27,7 @@ use crate::{
     motion::{Look, OnFrame, Placement, Running, Smooth, Tween, Value},
     remote::{Inbox, Remote},
     scene::{IntoNode, Scene},
+    shader::Shader,
     shortcut::{Shortcut, ShortcutId},
     signal::{Connection, Handler, Signal},
     text::TextSystem,
@@ -109,6 +110,7 @@ impl Popup {
 /// Returns whether the window may close.
 type CloseFn = Box<dyn FnMut(&mut Ui) -> bool>;
 
+type ShaderErrorFn = Box<dyn FnMut(&mut Ui, &Shader, &str)>;
 type MinimizedFn = Box<dyn FnMut(&mut Ui, bool)>;
 type ShortcutFn = Box<dyn FnMut(&mut Ui)>;
 /// Returns whether the timer goes on.
@@ -252,6 +254,10 @@ pub struct Ui {
     frame: u64,
     /// Whether a widget was drawn on its way to another state in the last frame.
     smoothing: bool,
+    /// Whether the last frame had a shader that uses the time, when that was, and the time for it.
+    lively: Option<Instant>,
+    shader_time: f64,
+    on_shader_error: Option<ShaderErrorFn>,
     /// The newest last.
     shortcuts: Vec<(ShortcutId, Shortcut)>,
     shortcut_handlers: SlotMap<ShortcutId, Option<ShortcutFn>>,
@@ -333,6 +339,9 @@ impl Ui {
             raise: false,
             frame: 0,
             smoothing: false,
+            lively: None,
+            shader_time: 0.0,
+            on_shader_error: None,
             shortcuts: Vec::new(),
             shortcut_handlers: SlotMap::with_key(),
             now,
@@ -812,6 +821,7 @@ impl Ui {
             return;
         }
         self.on_frame.iter_mut().for_each(|f| f.last = None);
+        self.lively = None;
         self.finish_all();
         if let Some(mut f) = self.on_minimized.take() {
             f(self, minimized);
@@ -1825,7 +1835,8 @@ impl Ui {
 
     /// Whether the next frame will differ from this one without anything else happening.
     pub(crate) fn is_moving(&self) -> bool {
-        !self.minimized && (!self.tweens.is_empty() || !self.on_frame.is_empty() || self.smoothing)
+        let lively = self.motion && self.lively.is_some();
+        !self.minimized && (!self.tweens.is_empty() || !self.on_frame.is_empty() || self.smoothing || lively)
     }
 
     /// See [`Cx::smooth`].
@@ -1837,7 +1848,7 @@ impl Ui {
         let (now, frame) = (self.now, self.frame);
         let known = &mut self.node_mut(id).smooth;
         let i = known.iter().position(|s| s.key == key).unwrap_or_else(|| {
-            known.push(Smooth::new(key, to));
+            known.push(Smooth::new(key, to.clone()));
             known.len() - 1
         });
         let (value, moving) = known[i].step(to, now, time, frame);
@@ -1945,8 +1956,37 @@ impl Ui {
         self.images.skip_unseen(self.frame);
         // Pictures that were there at once have told so.
         self.flush();
+        if let Some(last) = self.lively.filter(|_| self.motion) {
+            self.shader_time += self.now.saturating_duration_since(last).as_secs_f64();
+        }
+        p.list.time = self.shader_time as f32;
+        self.lively = (p.lively && self.motion).then_some(self.now);
         self.needs_redraw |= self.is_moving();
         p.list
+    }
+
+    /// Gives a shader new code, wherever it is in use. If there is a mistake in it, the last code
+    /// that worked goes on. Together with [`Ui::watch_file`] this shows changes as they are saved.
+    pub fn set_shader(&mut self, shader: &Shader, source: impl Into<String>) {
+        shader.replace(source.into());
+        self.request_redraw();
+    }
+
+    /// Calls `f` with what the graphics driver says about a shader with a mistake, the first time it
+    /// is drawn. Without this, it goes to the standard error output.
+    pub fn on_shader_error(&mut self, f: impl FnMut(&mut Ui, &Shader, &str) + 'static) {
+        self.on_shader_error = Some(Box::new(f));
+    }
+
+    pub(crate) fn shaders_failed(&mut self, failures: Vec<(Shader, String)>) {
+        for (shader, message) in failures {
+            if let Some(mut f) = self.on_shader_error.take() {
+                f(self, &shader, &message);
+                self.on_shader_error.get_or_insert(f);
+            } else {
+                eprintln!("pleach: {message}");
+            }
+        }
     }
 
     /// Counts up with every frame.

@@ -232,6 +232,7 @@ impl Runner {
             s.surface.swap_buffers(&s.context)?;
             s.renderer.presented();
             self.ui.views_failed(s.renderer.take_failures());
+            self.ui.shaders_failed(s.renderer.take_shader_failures());
         }
         Ok(())
     }
