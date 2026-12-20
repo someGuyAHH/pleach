@@ -28,6 +28,7 @@ mod app;
 mod cx;
 mod draw;
 mod edit;
+mod fonts;
 mod geom;
 mod layout;
 mod motion;

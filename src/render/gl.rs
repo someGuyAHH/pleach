@@ -412,7 +412,7 @@ impl GlRenderer {
                             continue;
                         }
                         let origin = Vec2::new(base.x * s, ((base.y + run.line_y) * s).round());
-                        for g in run.glyphs {
+                        for g in run.glyphs.iter().filter(|g| !layout.waiting || g.glyph_id != 0) {
                             let g = g.physical((origin.x, origin.y), s);
                             let Some(glyph) = self.glyph(text, g.cache_key) else { continue };
                             let (x, y) = (g.x + glyph.offset.0, g.y - glyph.offset.1);

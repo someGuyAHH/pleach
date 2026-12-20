@@ -225,7 +225,9 @@ let theme = Theme::ledger()
 
 Pass it to `App::theme`, or to `ui.set_theme` while running. `ui.set_theme_for` covers one part of the tree. A node picks a variation by name with `variation`: `primary` and `flat` for buttons, and `heading` and `muted` for labels, are built in. For a one-off change, set `style` on the node.
 
-The default font is Atkinson Hyperlegible Next, which is included. Characters it lacks come from the fonts installed on the system.
+The default font is Atkinson Hyperlegible Next, which is included.
+
+Letters that the theme's font does not have come from the fonts installed on the computer. Finding them can take seconds the first time, so that happens on another thread: those letters stay blank until then, and the rest of the window goes on. If you expect such text, for example Japanese titles, call `ui.load_system_fonts()` at the start.
 
 ## Your own widgets
 

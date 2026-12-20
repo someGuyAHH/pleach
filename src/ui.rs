@@ -17,6 +17,7 @@ use slotmap::{SlotMap, new_key_type};
 use crate::{
     cx::Cx,
     draw::{DrawList, Painter},
+    fonts::{Found, Wanted},
     geom::{Color, Rect, Vec2, vec2},
     motion::{Look, OnFrame, Placement, Running, Smooth, Tween, Value},
     remote::{Inbox, Remote},
@@ -554,6 +555,19 @@ impl Ui {
         }
     }
 
+    /// Starts looking for the fonts installed on this computer, on another thread.
+    ///
+    /// This happens by itself when some text needs one, such as Japanese, and can take seconds the
+    /// first time. Until then its letters stay blank. Call this early if such text is likely.
+    pub fn load_system_fonts(&mut self) {
+        self.text.want(Wanted::Soon);
+    }
+
+    pub(crate) fn fonts_found(&mut self, found: Found) {
+        self.text.found(found);
+        self.request_layout();
+    }
+
     /// Adds a font from TTF or OTF data.
     pub fn add_font(&mut self, data: Vec<u8>) {
         self.text.add_font(data);
@@ -642,6 +656,7 @@ impl Ui {
     /// library in another event loop.
     pub fn on_wake(&mut self, f: impl Fn() + Send + Sync + 'static) {
         self.inbox.on_wake(Arc::new(f));
+        self.text.work_in_background(self.inbox.remote());
     }
 
     /// Stores application data, one value per type. Handlers reach it with [`Ui::state`] and [`Ui::with_state`].

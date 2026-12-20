@@ -1,17 +1,22 @@
 //! Text shaping and measuring, on top of `cosmic-text`.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        mpsc::{Sender, channel},
+    },
 };
 
 use cosmic_text::{Attrs, Buffer, Cursor, Family, FontSystem, Metrics, Shaping, Weight, Wrap, fontdb};
 
 use crate::{
+    fonts::{self, Found, Library, Wanted},
     geom::{Rect, Vec2, vec2},
     layout::Align,
+    remote::Remote,
 };
 
 /// The font that ships with the library.
@@ -21,6 +26,23 @@ const BUNDLED: [&[u8]; 2] = [
     include_bytes!("../assets/fonts/AtkinsonHyperlegibleNext-Regular.ttf"),
     include_bytes!("../assets/fonts/AtkinsonHyperlegibleNext-SemiBold.ttf"),
 ];
+
+pub(crate) fn bundled_fonts() -> fontdb::Database {
+    let mut db = fontdb::Database::new();
+    for data in BUNDLED {
+        db.load_font_source(fontdb::Source::Binary(Arc::new(data)));
+    }
+    db.set_sans_serif_family(DEFAULT_FONT);
+    db
+}
+
+pub(crate) fn is_family(face: &fontdb::FaceInfo, name: &str) -> bool {
+    face.families.iter().any(|(n, _)| n == name)
+}
+
+pub(crate) fn attrs(family: &str, bold: bool) -> Attrs<'_> {
+    Attrs::new().family(Family::Name(family)).weight(if bold { Weight::SEMIBOLD } else { Weight::NORMAL })
+}
 
 /// Family, size and weight.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +66,8 @@ pub struct TextLayout {
     starts: Vec<usize>,
     size: Vec2,
     line_height: f32,
+    /// Whether letters without a font are left out, because one is being looked for.
+    pub(crate) waiting: bool,
 }
 
 impl TextLayout {
@@ -112,30 +136,42 @@ struct Cached {
     used: u64,
 }
 
+/// Where installed fonts come from.
+enum Search {
+    /// Nothing has needed one yet.
+    Unused,
+    /// Found while the interface waits.
+    Here(Box<Library>),
+    Thread(Sender<Wanted>),
+}
+
 /// Shapes text and remembers the results.
 pub struct TextSystem {
     pub(crate) fonts: FontSystem,
     cache: HashMap<u64, Cached>,
     frame: u64,
-    system_loaded: bool,
+    search: Search,
+    /// What tells the interface about fonts found on another thread. Without it, everything waits.
+    remote: Option<Remote>,
+    /// Letters no font was found for so far, and whether the search for one is still going on.
+    searched: HashMap<(char, bool), bool>,
+    families: HashSet<Rc<str>>,
     /// Bumped when fonts are added, so glyph caches know to start over.
     pub(crate) generation: u64,
 }
 
 impl Default for TextSystem {
     fn default() -> Self {
-        let mut db = fontdb::Database::new();
-        for data in BUNDLED {
-            db.load_font_source(fontdb::Source::Binary(Arc::new(data)));
-        }
-        db.set_sans_serif_family(DEFAULT_FONT);
         let locale = std::env::var("LANG").ok().and_then(|l| Some(l.split('.').next()?.replace('_', "-")));
         let locale = locale.filter(|l| l.len() >= 2 && l != "POSIX").unwrap_or_else(|| "en-US".into());
         TextSystem {
-            fonts: FontSystem::new_with_locale_and_db(locale, db),
+            fonts: FontSystem::new_with_locale_and_db(locale, bundled_fonts()),
             cache: HashMap::new(),
             frame: 0,
-            system_loaded: false,
+            search: Search::Unused,
+            remote: None,
+            searched: HashMap::new(),
+            families: HashSet::new(),
             generation: 0,
         }
     }
@@ -149,16 +185,83 @@ impl TextSystem {
         self.generation += 1;
     }
 
-    /// Scanning every installed font is slow, so it waits until something needs one.
-    fn load_system_fonts(&mut self) {
-        self.system_loaded = true;
-        self.fonts.db_mut().load_system_fonts();
-        self.cache.clear();
-        self.generation += 1;
+    /// From now on, looks for fonts on another thread.
+    pub(crate) fn work_in_background(&mut self, remote: Remote) {
+        self.remote = Some(remote);
     }
 
-    fn has_family(&self, family: &str) -> bool {
-        self.fonts.db().faces().any(|f| f.families.iter().any(|(n, _)| n == family))
+    /// Looks for a font, and returns whether the answer is there already.
+    ///
+    /// Going through every installed font is slow, so it only starts once something needs one.
+    pub(crate) fn want(&mut self, wanted: Wanted) -> bool {
+        if let Search::Unused = self.search {
+            let locale = self.fonts.locale().to_owned();
+            let thread = self.remote.clone().and_then(|r| fonts::search_in_background(locale.clone(), r).ok());
+            self.search = match thread {
+                Some(t) => Search::Thread(t),
+                None => Search::Here(Box::new(Library::new(locale))),
+            };
+        }
+        match &mut self.search {
+            Search::Unused => unreachable!("it has just started"),
+            Search::Thread(t) => {
+                t.send(wanted).ok();
+                false
+            }
+            Search::Here(library) => {
+                let mut found = Found::default();
+                library.find(wanted, &mut found);
+                self.found(found);
+                true
+            }
+        }
+    }
+
+    pub(crate) fn found(&mut self, found: Found) {
+        for letter in found.letters {
+            self.searched.insert(letter, false);
+        }
+        if !found.faces.is_empty() {
+            let db = self.fonts.db_mut();
+            for face in found.faces {
+                db.push_face_info(face);
+            }
+            self.generation += 1;
+        }
+        self.cache.clear();
+    }
+
+    /// Makes sure the family is there, if it is installed at all.
+    fn need_family(&mut self, family: &Rc<str>) {
+        if self.families.contains(family) {
+            return;
+        }
+        self.families.insert(family.clone());
+        if self.fonts.db().faces().any(|f| is_family(f, family)) {
+            return;
+        }
+        // The window is not there yet, so waiting beats showing another font first.
+        let (tx, rx) = channel();
+        let first = self.frame == 0;
+        if !self.want(Wanted::Family(family.to_string(), first.then_some(tx)))
+            && first
+            && let Ok(found) = rx.recv()
+        {
+            self.found(found);
+        }
+    }
+
+    /// Letters that came out empty and that nobody has looked for yet.
+    fn unsearched(&self, layout: &TextLayout, bold: bool) -> Vec<char> {
+        let runs: Vec<_> = layout.buffer.layout_runs().collect();
+        let empty =
+            runs.iter().flat_map(|r| r.glyphs.iter().filter(|g| g.glyph_id == 0).map(|g| &r.text[g.start..g.end]));
+        empty.flat_map(str::chars).filter(|c| !self.searched.contains_key(&(*c, bold))).collect()
+    }
+
+    fn is_waiting(&self, text: &str, bold: bool) -> bool {
+        self.searched.values().any(|busy| *busy)
+            && text.chars().any(|c| self.searched.get(&(c, bold)).is_some_and(|busy| *busy))
     }
 
     /// Shapes `text`, wrapping at `wrap` pixels if given.
@@ -184,15 +287,17 @@ impl TextSystem {
             c.used = self.frame;
             return c.layout.clone();
         }
-        if !self.system_loaded && !self.has_family(&font.family) {
-            self.load_system_fonts();
-        }
+        self.need_family(&font.family);
         let mut layout = self.shape(text, font, width, wraps, align);
-        let missing = |l: &TextLayout| l.buffer.layout_runs().any(|r| r.glyphs.iter().any(|g| g.glyph_id == 0));
-        if !self.system_loaded && missing(&layout) {
-            self.load_system_fonts();
-            layout = self.shape(text, font, width, wraps, align);
+        let missing = self.unsearched(&layout, font.bold);
+        if !missing.is_empty() {
+            self.searched.extend(missing.iter().map(|c| ((*c, font.bold), true)));
+            let (text_, family) = (text.to_owned(), font.family.to_string());
+            if self.want(Wanted::Letters { text: text_, family, bold: font.bold, missing }) {
+                layout = self.shape(text, font, width, wraps, align);
+            }
         }
+        layout.waiting = self.is_waiting(text, font.bold);
         let layout = Rc::new(layout);
         self.cache.insert(key, Cached { text: text.into(), layout: layout.clone(), used: self.frame });
         layout
@@ -203,14 +308,12 @@ impl TextSystem {
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(font.size, line_height));
         buffer.set_wrap(if wraps { Wrap::WordOrGlyph } else { Wrap::None });
         buffer.set_size(width, None);
-        let weight = if font.bold { Weight::SEMIBOLD } else { Weight::NORMAL };
-        let attrs = Attrs::new().family(Family::Name(&font.family)).weight(weight);
         let align = match align {
             Align::Fill | Align::Start => None,
             Align::Center => Some(cosmic_text::Align::Center),
             Align::End => Some(cosmic_text::Align::Right),
         };
-        buffer.set_text(text, &attrs, Shaping::Advanced, align);
+        buffer.set_text(text, &attrs(&font.family, font.bold), Shaping::Advanced, align);
         buffer.shape_until_scroll(&mut self.fonts, false);
         let (mut w, mut h) = (0.0f32, 0.0f32);
         for run in buffer.layout_runs() {
@@ -218,7 +321,7 @@ impl TextSystem {
             h = h.max(run.line_top + run.line_height);
         }
         let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
-        TextLayout { buffer, starts, size: vec2(w.ceil(), h.max(line_height)), line_height }
+        TextLayout { buffer, starts, size: vec2(w.ceil(), h.max(line_height)), line_height, waiting: false }
     }
 
     /// Forgets text that has not been drawn or measured for a while.
@@ -266,7 +369,7 @@ mod tests {
         assert_eq!(short.size().y, 23.0);
         assert!(Rc::ptr_eq(&short, &t.layout("Hi", &font(), None)));
         assert!(t.layout("Hi", &Font { bold: true, ..font() }, None).size().x > 0.0);
-        assert!(!t.system_loaded, "plain Latin text must not need system fonts");
+        assert!(matches!(t.search, Search::Unused), "plain Latin text must not need system fonts");
     }
 
     #[test]
@@ -302,6 +405,6 @@ mod tests {
     fn turkish_text_uses_the_bundled_font() {
         let mut t = TextSystem::default();
         t.layout("Işık, ğüşiöç İĞÜŞÖÇ", &font(), None);
-        assert!(!t.system_loaded);
+        assert!(matches!(t.search, Search::Unused));
     }
 }
