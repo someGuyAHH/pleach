@@ -78,6 +78,8 @@ Signals are sent when the **user** does something. Calling `set_...` never sends
 | TextEdit | `TEXT_CHANGED` | `String` | Every edit |
 | SpinBox | `VALUE_CHANGED` | `f32` | Stepped, or a typed number is confirmed |
 | HSlider, VSlider | `VALUE_CHANGED` | `f32` | Each new value, also during a drag |
+| HSlider, VSlider | `DRAG_STARTED` | `f32` | The handle or the track is pressed. The value is the one before |
+| HSlider, VSlider | `DRAG_ENDED` | `f32` | Released, even if nothing changed |
 | ItemList | `ITEM_SELECTED` | `usize` | Another row is selected |
 | ItemList | `ITEM_ACTIVATED` | `usize` | Double click or Enter |
 | PopupMenu | `ITEM_SELECTED` | `usize` | A row is picked |
@@ -319,9 +321,11 @@ A handle on a horizontal track, for picking a number by feel. It shows no number
 | `value` | `f32` | `0.0` | `set_value`, `get_value` |
 | `min`, `max` | `f32` | `0.0`, `100.0` | `set_limits(min, max)` |
 | `step` | `f32`, `0.0` allows any value | `1.0` | only while building |
+| `secondary` | optional `(f32, f32)`, a fainter range such as the loaded part of a video | `None` | `set_secondary`, `get_secondary` |
 
 - **Create:** `HSlider::new(min, max, value)`
-- **Signal:** `VALUE_CHANGED`, for each new value during a drag.
+- **Signals:** `VALUE_CHANGED`, for each new value during a drag. `DRAG_STARTED` and `DRAG_ENDED` around it, also for a plain click on the track. Keys only send `VALUE_CHANGED`.
+- **Setting the value during a drag:** does nothing, so a position that keeps moving does not pull the handle away. `is_dragging()` tells whether there is one. What the user picked stays until you call `set_value` again.
 - **Keys:** arrows move one step, Page Up and Page Down a tenth of the range, Home and End go to the limits.
 
 For a range such as 0 to 1, set `step`. With the default of 1 there are only two positions.
@@ -344,7 +348,7 @@ fn build(ui: &mut Ui, parent: NodeId) {
 [HSlider](#hslider) standing up, with the largest value at the top. Settings and keys are the same.
 
 - **Create:** `VSlider::new(min, max, value)`
-- **Signal:** `VSlider::VALUE_CHANGED`
+- **Signals:** `VSlider::VALUE_CHANGED`, `DRAG_STARTED` and `DRAG_ENDED`
 
 ```rust
 use pleach::prelude::*;

@@ -352,6 +352,12 @@ pub fn h_slider(ui: &mut Ui, page: NodeId) {
                     Label { name: "F text", min_size: (64, 0), align: Align::End }
                 }
                 Label { name: "Water", variation: "heading" }
+                HSeparator {}
+                HBoxContainer {
+                    Switch { name: "Play", text: "Play" }
+                    HSlider { name: "Position", max: 60.0, step: 0.0, secondary: Some((0.0, 25.0)), h_expand: true }
+                    Label { name: "Time", text: "0:00", min_size: (44, 0), align: Align::End }
+                }
             }
         },
     );
@@ -375,6 +381,36 @@ pub fn h_slider(ui: &mut Ui, page: NodeId) {
     show(ui, 21.0);
     on(ui, c, HSlider::VALUE_CHANGED, show);
     on(ui, f, HSlider::VALUE_CHANGED, move |ui, v| show(ui, (v - 32.0) / 1.8));
+    play_pretend_song(ui, s);
+}
+
+/// A position that moves by itself. Nothing here has to ask whether the user is dragging it.
+fn play_pretend_song(ui: &mut Ui, s: NodeId) {
+    let (position, play): (Handle<HSlider>, Handle<Switch>) = (ui.get(s, "Position"), ui.get(s, "Play"));
+    let time: Handle<Label> = ui.get(s, "Time");
+    let show = move |ui: &mut Ui, v: f32| ui[time].set_text(format!("{}:{:02}", v as u32 / 60, v as u32 % 60));
+    on(ui, position, HSlider::VALUE_CHANGED, show);
+    for signal in [HSlider::DRAG_STARTED, HSlider::DRAG_ENDED] {
+        on(ui, position, signal, |_, _| {});
+    }
+    on(ui, play, Switch::TOGGLED, move |ui, yes| {
+        if !yes {
+            return;
+        }
+        const STEP: f32 = 0.1;
+        ui.every(Duration::from_secs_f32(STEP), move |ui| {
+            if !ui.contains(position) || !ui[play].get_on() {
+                return false;
+            }
+            let at = (ui[position].get_value() + STEP) % 60.0;
+            ui[position].set_value(at);
+            let loaded = ui[position].get_secondary().map_or(0.0, |s| s.1);
+            ui[position].set_secondary(Some((0.0, (loaded + STEP * 2.0).min(60.0))));
+            let at = ui[position].get_value();
+            show(ui, at);
+            true
+        });
+    });
 }
 
 const BANDS: [&str; 6] = ["60 Hz", "150 Hz", "400 Hz", "1 kHz", "2.4 kHz", "15 kHz"];

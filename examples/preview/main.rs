@@ -28,7 +28,7 @@ pub const PAGES: [Page; 31] = [
     Page { name: "LineEdit", build: inputs::line_edit, about: "Guess a number from 1 to 100 and press Enter. The line below reacts to every letter you type." },
     Page { name: "TextEdit", build: inputs::text_edit, about: "Counts as you type. Undo, redo and the clipboard work with the usual shortcuts." },
     Page { name: "SpinBox", build: inputs::spin_box, about: "Set up the dice and roll them. Hold a button to keep stepping, or type a number." },
-    Page { name: "HSlider", build: inputs::h_slider, about: "Two sliders that move each other. Setting a value from code sends no signal, so they never loop." },
+    Page { name: "HSlider", build: inputs::h_slider, about: "Two sliders that move each other. Setting a value from code sends no signal, so they never loop. Drag the third one while it plays: it waits for you." },
     Page { name: "VSlider", build: inputs::v_slider, about: "An equaliser. Pick a preset, or move the bands together." },
     Page { name: "ItemList", build: inputs::item_list, about: "A to-do list. Double-click a row or press Enter to mark it as done." },
     Page { name: "PopupMenu", build: inputs::popup_menu, about: "Every row opens its own menu, and the choice acts on that row. Removing one asks first, in a dialog." },

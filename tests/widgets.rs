@@ -443,3 +443,78 @@ fn a_strip_that_only_goes_sideways_leaves_the_wheel_to_the_page() {
     let (card, view) = (t.rect(last), t.rect(strip));
     assert!(card.x >= view.x && card.right() <= view.right(), "{card:?} in {view:?}");
 }
+
+/// A slider from 0 to 100 that writes down what it sends.
+fn told(width: f32) -> (Harness, Handle<HSlider>) {
+    let mut t = Harness::new(width, 40.0);
+    t.ui.insert_state(Vec::<String>::new());
+    let root = t.ui.root();
+    let s = t.ui.add(root, HSlider::new(0.0, 100.0, 20.0));
+    let signals = [(HSlider::DRAG_STARTED, "start"), (HSlider::VALUE_CHANGED, "value"), (HSlider::DRAG_ENDED, "end")];
+    for (signal, name) in signals {
+        t.ui.connect(s, signal, move |ui, v| ui.state_mut::<Vec<String>>().push(format!("{name} {v}")));
+    }
+    t.ui.layout();
+    (t, s)
+}
+
+/// The middle of a slider's handle at a value. Handles are 14 pixels wide.
+fn spot(width: f32, value: f32) -> Vec2 {
+    vec2(7.0 + (width - 14.0) * value / 100.0, 20.0)
+}
+
+fn heard(t: &mut Harness) -> Vec<String> {
+    std::mem::take(t.ui.state_mut())
+}
+
+#[test]
+fn a_slider_tells_when_a_drag_starts_and_ends() {
+    let (mut t, s) = told(114.0);
+    t.move_to(spot(114.0, 20.0));
+    t.press();
+    assert!(t.ui[s].is_dragging());
+    t.move_to(spot(114.0, 30.0));
+    t.move_to(vec2(500.0, 300.0));
+    t.release();
+    assert!(!t.ui[s].is_dragging());
+    assert_eq!(heard(&mut t), ["start 20", "value 30", "value 100", "end 100"]);
+    t.click_at(spot(114.0, 50.0));
+    assert_eq!(heard(&mut t), ["start 100", "value 50", "end 50"]);
+    t.click_at(spot(114.0, 50.0));
+    assert_eq!(heard(&mut t), ["start 50", "end 50"], "a click that changes nothing still says so");
+    t.key(Key::Right);
+    assert_eq!(heard(&mut t), ["value 51"], "keys do not drag");
+}
+
+#[test]
+fn setting_the_value_does_not_fight_a_drag() {
+    let (mut t, s) = told(114.0);
+    t.ui[s].set_value(40.0);
+    assert!(heard(&mut t).is_empty(), "code does not send signals");
+    t.move_to(spot(114.0, 40.0));
+    t.press();
+    t.move_to(spot(114.0, 70.0));
+    t.ui[s].set_value(41.0);
+    assert_eq!(t.ui[s].get_value(), 70.0);
+    t.release();
+    assert_eq!(t.ui[s].get_value(), 70.0, "what the user picked stays");
+    t.ui[s].set_value(42.0);
+    assert_eq!(t.ui[s].get_value(), 42.0);
+}
+
+#[test]
+fn a_drag_ends_even_if_the_slider_is_disabled_or_hidden_meanwhile() {
+    for hide in [false, true] {
+        let (mut t, s) = told(114.0);
+        t.move_to(spot(114.0, 20.0));
+        t.press();
+        if hide {
+            t.ui.hide(s)
+        } else {
+            t.ui.set_disabled(s, true)
+        }
+        t.release();
+        assert_eq!(heard(&mut t), ["start 20", "end 20"]);
+        assert!(!t.ui[s].is_dragging());
+    }
+}

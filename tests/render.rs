@@ -55,6 +55,7 @@ fn rendering() {
     a_scaled_letter_keeps_its_shape(&mut gpu);
     a_dialog_dims_only_what_is_behind(&mut gpu);
     icons_fill_their_outline(&mut gpu);
+    a_slider_shows_its_second_range(&mut gpu);
     examples(&mut gpu);
 }
 
@@ -236,6 +237,29 @@ fn a_scaled_letter_keeps_its_shape(gpu: &mut Headless) {
     let two = bounds(&gpu.capture(&mut t.ui).unwrap());
     assert!((two.0 / one.0 - 2.0).abs() < 0.1 && (two.1 / one.1 - 2.0).abs() < 0.17, "{one:?} {two:?}");
     assert!((two.2 / one.2 - 4.0).abs() < 1.0, "{one:?} {two:?}");
+}
+
+fn a_slider_shows_its_second_range(gpu: &mut Headless) {
+    let mut t = Harness::new(214.0, 40.0);
+    let root = t.ui.root();
+    let slider = t.ui.add(root, HSlider::new(0.0, 100.0, 20.0));
+    let mut row = |t: &mut Harness| {
+        let img = gpu.capture(&mut t.ui).unwrap();
+        [10.0, 40.0, 60.0, 90.0].map(|v| pixel(&img, (7.0 + 2.0 * v) as u32, 20))
+    };
+    let [done, rest, ..] = row(&mut t);
+    assert_ne!(done, rest);
+    // It may start before the value and reach past the end.
+    for (range, shown) in [((10.0, 50.0), [false, true, false, false]), ((50.0, 900.0), [false, false, true, true])] {
+        t.ui[slider].set_secondary(Some(range));
+        let seen = row(&mut t);
+        assert_eq!(seen[0], done, "the value stays on top");
+        for (i, yes) in shown.into_iter().enumerate().skip(1) {
+            assert_eq!(seen[i] != rest, yes, "{range:?} at {i}");
+        }
+    }
+    t.ui[slider].set_secondary(None);
+    assert_eq!(row(&mut t), [done, rest, rest, rest]);
 }
 
 fn icons_fill_their_outline(gpu: &mut Headless) {

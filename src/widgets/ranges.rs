@@ -11,7 +11,7 @@ use crate::{
     theme::{Part, State, Style},
     ui::{TimerId, Ui},
     widget::{Cursor, Event, Handle, Key, MouseButton, Widget},
-    widgets::text_field::Field,
+    widgets::{settings, text_field::Field},
 };
 
 /// A number with limits. They are applied when the value is read, so the order of setting them does not matter.
@@ -108,6 +108,7 @@ pub struct Slider<const VERTICAL: bool> {
     range: Range,
     /// Distance between the pointer and the middle of the handle while dragging.
     grab: Option<f32>,
+    secondary: Option<(f32, f32)>,
 }
 
 pub type HSlider = Slider<false>;
@@ -119,16 +120,39 @@ const THUMB: Vec2 = vec2(14.0, 20.0);
 impl<const V: bool> Slider<V> {
     /// Sent with the new value while the user moves the handle.
     pub const VALUE_CHANGED: Signal<Self, f32> = Signal::new("value_changed");
+    /// Sent when the user takes hold of the handle or presses the track, with the value before that.
+    pub const DRAG_STARTED: Signal<Self, f32> = Signal::new("drag_started");
+    /// Sent with the final value when the user lets go, whether or not it changed.
+    pub const DRAG_ENDED: Signal<Self, f32> = Signal::new("drag_ended");
 
     pub fn new(min: f32, max: f32, value: f32) -> Self {
-        Slider { range: Range { value, min, max, step: 1.0 }, grab: None }
+        Slider { range: Range { value, min, max, step: 1.0 }, grab: None, secondary: None }
     }
 
     range_settings!();
 
-    /// Does not send [`Slider::VALUE_CHANGED`].
+    /// Does not send [`Slider::VALUE_CHANGED`], and does nothing while the user drags the handle.
     pub fn set_value(&mut self, v: f32) {
-        self.range.value = v;
+        if self.grab.is_none() {
+            self.range.value = v;
+        }
+    }
+
+    /// Whether the user holds the handle right now.
+    pub fn is_dragging(&self) -> bool {
+        self.grab.is_some()
+    }
+
+    settings! {
+        /// A second, fainter range behind the value, from one number to another. For example how
+        /// much of a video has been loaded.
+        secondary: Option<(f32, f32)>, set_secondary, get_secondary;
+    }
+
+    /// The middle of the handle at a value, along the track.
+    fn along(&self, r: Rect, v: f32) -> f32 {
+        let f = Range { value: v, step: 0.0, ..self.range }.fraction();
+        if V { r.y + THUMB.x / 2.0 + (r.h - THUMB.x) * (1.0 - f) } else { r.x + THUMB.x / 2.0 + (r.w - THUMB.x) * f }
     }
 
     fn thumb(&self, r: Rect) -> Rect {
@@ -172,6 +196,12 @@ impl<const V: bool> Widget for Slider<V> {
         let done =
             if V { Rect::new(track.x, c.y, track.w, track.bottom() - c.y) } else { Rect { w: c.x - track.x, ..track } };
         p.rounded(track, round, t.palette.line, Color::TRANSPARENT, 0.0);
+        if let Some((from, to)) = self.secondary.filter(|(from, to)| from < to) {
+            let (a, b) = (self.along(r, from), self.along(r, to));
+            let part = if V { Rect { y: b, h: a - b, ..track } } else { Rect { x: a, w: b - a, ..track } }
+                .snapped(cx.ui.scale());
+            p.rounded(part, round, cx.style(Part::Progress, st).fill.fade(0.4), Color::TRANSPARENT, 0.0);
+        }
         p.rounded(done, round, cx.style(Part::Progress, st).fill, Color::TRANSPARENT, 0.0);
         let s = cx.style(Part::Thumb, State { pressed: self.grab.is_some(), ..st });
         let s = cx.smooth_style("thumb", s);
@@ -183,6 +213,7 @@ impl<const V: bool> Widget for Slider<V> {
             Event::Press { pos, button: MouseButton::Left, .. } => {
                 let thumb = self.thumb(cx.rect());
                 let off = *pos - thumb.center();
+                cx.emit(Self::DRAG_STARTED, self.range.get());
                 // Grabbing the handle keeps it under the pointer; pressing the track jumps there.
                 self.grab = Some(if !thumb.contains(*pos) {
                     0.0
@@ -202,7 +233,9 @@ impl<const V: bool> Widget for Slider<V> {
                 true
             }
             Event::Release { .. } => {
-                self.grab = None;
+                if self.grab.take().is_some() {
+                    cx.emit(Self::DRAG_ENDED, self.range.get());
+                }
                 cx.redraw();
                 true
             }
