@@ -114,3 +114,67 @@ fn signals_sent_by_the_hook_are_handled_before_the_window_closes() {
     assert!(t.ui.request_close());
     assert!(*t.ui.state::<bool>());
 }
+
+const REST: Duration = Duration::from_secs(2);
+const ALMOST: Duration = Duration::from_millis(1900);
+
+#[test]
+fn a_resting_pointer_hides_every_time() {
+    let mut t = window();
+    t.ui.hide_pointer_after(REST);
+    for x in [10.0, 20.0, 30.0] {
+        t.move_to(vec2(x, 10.0));
+        t.advance(ALMOST);
+        assert!(!t.ui.is_pointer_hidden());
+        t.move_to(vec2(x + 1.0, 10.0));
+        t.advance(ALMOST);
+        assert!(!t.ui.is_pointer_hidden(), "moving starts the wait again");
+        t.advance(REST);
+        assert!(t.ui.is_pointer_hidden());
+    }
+    t.ui.hide_pointer_after(None);
+    t.move_to(vec2(40.0, 10.0));
+    t.advance(REST * 2);
+    assert!(!t.ui.is_pointer_hidden());
+}
+
+#[test]
+fn turning_it_on_waits_in_full() {
+    let mut t = window();
+    t.move_to(vec2(10.0, 10.0));
+    t.advance(REST * 2);
+    t.ui.hide_pointer_after(REST);
+    t.advance(ALMOST);
+    assert!(!t.ui.is_pointer_hidden());
+    t.advance(REST);
+    assert!(t.ui.is_pointer_hidden());
+}
+
+#[test]
+fn a_pointer_does_not_hide_while_it_holds_something() {
+    let mut t = window();
+    let root = t.ui.root();
+    let button = t.ui.add(root, Button::new("Hold me"));
+    t.ui.hide_pointer_after(REST);
+    t.hover(button);
+    t.press();
+    t.advance(REST * 2);
+    assert!(!t.ui.is_pointer_hidden());
+    t.release();
+    t.advance(ALMOST);
+    assert!(!t.ui.is_pointer_hidden());
+    t.advance(REST);
+    assert!(t.ui.is_pointer_hidden());
+}
+
+#[test]
+fn waiting_for_the_pointer_needs_one_timer_and_then_none() {
+    let mut t = window();
+    t.ui.hide_pointer_after(REST);
+    assert_eq!(t.ui.next_tick(), None, "the pointer is not in the window");
+    t.move_to(vec2(10.0, 10.0));
+    assert!(t.ui.next_tick().is_some());
+    t.advance(REST);
+    assert!(t.ui.is_pointer_hidden());
+    assert_eq!(t.ui.next_tick(), None);
+}

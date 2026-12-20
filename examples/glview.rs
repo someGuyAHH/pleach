@@ -69,11 +69,7 @@ pub fn build(ui: &mut Ui) {
         let on = !ui.is_fullscreen();
         ui.set_fullscreen(on);
         ui[full].set_text(if on { "Leave fullscreen" } else { "Fullscreen" });
-        ui.after(Duration::from_secs(2), |ui| {
-            if ui.is_fullscreen() {
-                ui.hide_pointer();
-            }
-        });
+        ui.hide_pointer_after(on.then_some(Duration::from_secs(2)));
     });
     ui.connect(view, GlView::FAILED, move |ui, message| ui[status].set_text(message));
 }

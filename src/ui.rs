@@ -185,6 +185,9 @@ pub struct Ui {
     pub(crate) quit: bool,
     pub(crate) fullscreen: bool,
     pointer_hidden: bool,
+    /// How long the pointer rests before it hides, and when that began.
+    pointer_rest: Option<Duration>,
+    pointer_used: Instant,
     before_close: Option<CloseFn>,
 }
 
@@ -240,6 +243,8 @@ impl Ui {
             quit: false,
             fullscreen: false,
             pointer_hidden: false,
+            pointer_rest: None,
+            pointer_used: now,
             before_close: None,
         }
     }
@@ -639,10 +644,29 @@ impl Ui {
         self.fullscreen
     }
 
-    /// Hides the pointer until it moves or a button is pressed.
+    /// Hides the pointer until it moves or a button is pressed. See [`Ui::hide_pointer_after`] to
+    /// hide it again after that.
     pub fn hide_pointer(&mut self) {
         self.hide_tooltip();
         self.pointer_hidden = true;
+    }
+
+    /// Hides the pointer whenever it has not been used for this long, as video players do. `None`
+    /// stops that. It never hides while a button is held.
+    pub fn hide_pointer_after(&mut self, rest: impl Into<Option<Duration>>) {
+        self.pointer_rest = rest.into();
+        self.pointer_used = self.now;
+    }
+
+    /// When a resting pointer should hide, if it should at all.
+    fn pointer_hides_at(&self) -> Option<Instant> {
+        let waits = self.pointer.is_some() && self.captured.is_none() && !self.pointer_hidden;
+        self.pointer_rest.filter(|_| waits).map(|rest| self.pointer_used + rest)
+    }
+
+    fn pointer_was_used(&mut self) {
+        self.pointer_hidden = false;
+        self.pointer_used = self.now;
     }
 
     pub fn is_pointer_hidden(&self) -> bool {
@@ -819,7 +843,7 @@ impl Ui {
         match input {
             Input::PointerMoved(p) => {
                 if self.pointer.replace(p) != Some(p) {
-                    self.pointer_hidden = false;
+                    self.pointer_was_used();
                 }
                 self.update_hover();
                 if let Some(id) = self.captured.map(|c| c.0).or(self.hovered) {
@@ -832,6 +856,7 @@ impl Ui {
             }
             Input::Pressed(b) => self.press(b),
             Input::Released(button) => {
+                self.pointer_was_used();
                 if let Some((id, b)) = self.captured
                     && b == button
                 {
@@ -860,7 +885,7 @@ impl Ui {
     }
 
     fn press(&mut self, button: MouseButton) {
-        self.pointer_hidden = false;
+        self.pointer_was_used();
         let Some(pos) = self.pointer else { return };
         self.hide_tooltip();
         if let Some(p) = self.popups.last()
@@ -1150,6 +1175,9 @@ impl Ui {
                 }
             }
         }
+        if self.pointer_hides_at().is_some_and(|at| at <= now) {
+            self.hide_pointer();
+        }
         if !self.tooltip_shown && self.tooltip().is_some() && now - self.hover_since >= TOOLTIP_DELAY {
             self.tooltip_shown = true;
             self.request_redraw();
@@ -1164,7 +1192,7 @@ impl Ui {
             self.blink_start + BLINK * (done as u32 + 1)
         });
         let tooltip = (!self.tooltip_shown && self.tooltip().is_some()).then(|| self.hover_since + TOOLTIP_DELAY);
-        self.timers.values().map(|t| t.due).chain(blink).chain(tooltip).min()
+        self.timers.values().map(|t| t.due).chain(blink).chain(tooltip).chain(self.pointer_hides_at()).min()
     }
 
     pub(crate) fn caret_visible(&mut self) -> bool {

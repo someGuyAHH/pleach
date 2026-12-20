@@ -142,7 +142,7 @@ fn build(ui: &mut Ui) {
 
 ## The window
 
-`ui.set_fullscreen(true)` covers the screen and `ui.is_fullscreen()` tells whether it does. `ui.hide_pointer()` hides the pointer until it moves or a button is pressed. `ui.set_title` and `ui.quit` do what they say.
+`ui.set_fullscreen(true)` covers the screen and `ui.is_fullscreen()` tells whether it does. `ui.hide_pointer()` hides the pointer until it moves or a button is pressed, and `ui.hide_pointer_after(Duration::from_secs(2))` does so whenever it has been still for that long. `ui.set_title` and `ui.quit` do what they say.
 
 To save something before the window closes, or to ask first, use the hook:
 
