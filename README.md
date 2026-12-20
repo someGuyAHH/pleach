@@ -90,6 +90,8 @@ The [node reference](docs/nodes.md) has the settings, signals, keys and an examp
 
 A signal belongs to a widget type, so the compiler checks what its handler receives. Handlers run after the event that caused them has finished, and may change anything, including removing the widget that sent the signal. Setting a value from code never sends a signal, so two widgets can keep each other up to date without looping.
 
+`ui.on_pointer_over(node, |ui, over| ...)` tells when the pointer gets over a node or anything inside it, and when it leaves. A hidden pointer counts as gone, so together with `ui.hide_pointer_after` it can show and hide the controls of a video.
+
 Keep your program's data in the `Ui` and reach it from any handler:
 
 ```rust

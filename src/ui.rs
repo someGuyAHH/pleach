@@ -27,6 +27,9 @@ use crate::{
     widgets::GlView,
 };
 
+/// The signal behind [`Ui::on_pointer_over`]. No widget can declare one without a name.
+const POINTER_OVER: &str = "";
+
 const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 const BLINK: Duration = Duration::from_millis(530);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -164,6 +167,8 @@ pub struct Ui {
     captured: Option<(NodeId, MouseButton)>,
     focus_by_keyboard: bool,
     pointer: Option<Vec2>,
+    /// Nodes with an [`Ui::on_pointer_over`] handler, and what it was last told.
+    watched: HashMap<NodeId, bool>,
     mods: Mods,
     last_press: Option<(Instant, Vec2, MouseButton, u32)>,
     hover_since: Instant,
@@ -224,6 +229,7 @@ impl Ui {
             captured: None,
             focus_by_keyboard: false,
             pointer: None,
+            watched: HashMap::new(),
             mods: Mods::NONE,
             last_press: None,
             hover_since: now,
@@ -300,6 +306,7 @@ impl Ui {
         self.hovered = lost(self.hovered);
         self.focused = lost(self.focused);
         self.captured = self.captured.filter(|(n, _)| !gone.contains(n));
+        self.watched.retain(|n, _| !gone.contains(n));
         let handlers = &mut self.handlers;
         self.listeners.retain(|(n, _), list| {
             let keep = !gone.contains(n);
@@ -502,6 +509,23 @@ impl Ui {
         self.listeners.values_mut().for_each(|l| l.retain(|c| *c != connection));
     }
 
+    /// Calls `f` with `true` when the pointer gets over a node or anything inside it, and with
+    /// `false` when it leaves. [`Ui::is_pointer_over`] says what counts.
+    pub fn on_pointer_over(
+        &mut self,
+        node: impl Into<NodeId>,
+        mut f: impl FnMut(&mut Ui, bool) + 'static,
+    ) -> Connection {
+        let id = node.into();
+        let c = self.handlers.insert(Some(Box::new(move |ui, over| {
+            f(ui, *over.downcast_ref().expect("only sent with a bool"));
+        })));
+        self.listeners.entry((id, POINTER_OVER)).or_default().push(c);
+        self.watched.entry(id).or_default();
+        self.update_pointer_over();
+        c
+    }
+
     /// Sends a signal on behalf of a widget. Handlers run once the current event is finished.
     pub fn emit<W: Widget, A: Clone + 'static>(&mut self, from: Handle<W>, signal: Signal<W, A>, args: A) {
         self.emit_from(from.id, signal.name, args);
@@ -649,6 +673,7 @@ impl Ui {
     pub fn hide_pointer(&mut self) {
         self.hide_tooltip();
         self.pointer_hidden = true;
+        self.update_pointer_over();
     }
 
     /// Hides the pointer whenever it has not been used for this long, as video players do. `None`
@@ -665,8 +690,10 @@ impl Ui {
     }
 
     fn pointer_was_used(&mut self) {
-        self.pointer_hidden = false;
         self.pointer_used = self.now;
+        if std::mem::take(&mut self.pointer_hidden) {
+            self.update_pointer_over();
+        }
     }
 
     pub fn is_pointer_hidden(&self) -> bool {
@@ -963,21 +990,62 @@ impl Ui {
 
     /// The front-most node under a point. Open popups hide everything behind them.
     fn hit(&self, p: Vec2) -> Option<NodeId> {
-        match self.popups.last() {
-            Some(popup) => self.hit_in(popup.root, p),
-            None => self.hit_in(self.root, p),
-        }
+        self.hit_in(self.popups.last().map_or(self.root, |popup| popup.root), p, &|_| false)
     }
 
-    fn hit_in(&self, id: NodeId, p: Vec2) -> Option<NodeId> {
+    /// The front-most node under a point inside `id`. Nodes that let the pointer through only count
+    /// if `solid` says so.
+    fn hit_in(&self, id: NodeId, p: Vec2, solid: &dyn Fn(NodeId) -> bool) -> Option<NodeId> {
         let n = self.nodes.get(id)?;
         let w = n.widget.as_deref()?;
         let inside = n.rect.contains(p);
         if n.placed != self.pass || (w.clips() && !inside) {
             return None;
         }
-        let child = n.children.iter().rev().find_map(|c| self.hit_in(*c, p));
-        child.or((inside && w.catches_mouse()).then_some(id))
+        let child = n.children.iter().rev().find_map(|c| self.hit_in(*c, p, solid));
+        child.or_else(|| (inside && (w.catches_mouse() || solid(id))).then_some(id))
+    }
+
+    /// Like [`Ui::ancestors`], but goes on from a popup to the node that opened it.
+    fn origins(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let owner = |n: NodeId| self.popups.iter().find(|p| p.root == n).map(|p| p.owner);
+        std::iter::successors(Some(id), move |n| self.nodes.get(*n)?.parent.or_else(|| owner(*n)))
+    }
+
+    /// What the pointer is over or holds, and everything around that.
+    fn under_pointer(&self, solid: &dyn Fn(NodeId) -> bool) -> Vec<NodeId> {
+        let Some(p) = self.pointer.filter(|_| !self.pointer_hidden) else { return Vec::new() };
+        let popups = self.popups.iter().rev().map(|popup| popup.root);
+        let hit = || popups.chain([self.root]).find_map(|root| self.hit_in(root, p, solid));
+        let front = self.captured.map(|c| c.0).or_else(hit);
+        front.map_or(Vec::new(), |n| self.origins(n).collect())
+    }
+
+    /// Whether the pointer is over a node or anything inside it, and nothing else covers that spot.
+    ///
+    /// A menu belongs to the node that opened it, and while a button is held the pointer stays with
+    /// the node it was pressed on. A hidden pointer is over nothing.
+    pub fn is_pointer_over(&self, node: impl Into<NodeId>) -> bool {
+        let id = node.into();
+        self.under_pointer(&|n| n == id || self.watched.contains_key(&n)).contains(&id)
+    }
+
+    /// Tells the handlers of [`Ui::on_pointer_over`] what changed.
+    fn update_pointer_over(&mut self) {
+        if self.watched.is_empty() {
+            return;
+        }
+        let under = self.under_pointer(&|n| self.watched.contains_key(&n));
+        let mut changed = Vec::new();
+        for (id, was) in &mut self.watched {
+            let over = under.contains(id);
+            if std::mem::replace(was, over) != over {
+                changed.push((over, *id));
+            }
+        }
+        // What it left comes first.
+        changed.sort();
+        changed.into_iter().for_each(|(over, id)| self.emit_from(id, POINTER_OVER, over));
     }
 
     fn update_hover(&mut self) {
@@ -997,6 +1065,7 @@ impl Ui {
             }
             self.request_redraw();
         }
+        self.update_pointer_over();
     }
 
     /// The pointer shape for whatever is under it.

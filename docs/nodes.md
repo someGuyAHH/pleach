@@ -86,6 +86,10 @@ Signals are sent when the **user** does something. Calling `set_...` never sends
 
 All indexes start at 0.
 
+### Pointer
+
+`ui.is_pointer_over(node)` is true while the pointer is over a node or anything inside it, and `ui.on_pointer_over(node, |ui, over| ...)` runs when that changes. Both work for every node, including the ones the pointer passes through. A menu counts as part of the node that opened it.
+
 ### Keyboard
 
 Tab and Shift+Tab move between input nodes and tab rows. Keys listed below work while the node has focus. `ui.focus(node)` moves focus from code.
