@@ -1,0 +1,116 @@
+//! What an interface asks of its window: fullscreen, the pointer and closing.
+
+use std::time::Duration;
+
+use pleach::{prelude::*, testing::Harness};
+
+fn window() -> Harness {
+    Harness::new(400.0, 300.0)
+}
+
+#[test]
+fn fullscreen_can_be_switched_and_asked_for() {
+    let mut t = window();
+    assert!(!t.ui.is_fullscreen());
+    t.ui.set_fullscreen(true);
+    assert!(t.ui.is_fullscreen());
+    t.ui.set_fullscreen(false);
+    assert!(!t.ui.is_fullscreen());
+}
+
+#[test]
+fn a_hidden_pointer_comes_back_when_it_moves() {
+    let mut t = window();
+    t.move_to(vec2(10.0, 10.0));
+    t.ui.hide_pointer();
+    assert!(t.ui.is_pointer_hidden());
+    t.advance(Duration::from_secs(5));
+    // Some window systems repeat the last position without any movement.
+    t.move_to(vec2(10.0, 10.0));
+    assert!(t.ui.is_pointer_hidden());
+    t.move_to(vec2(11.0, 10.0));
+    assert!(!t.ui.is_pointer_hidden());
+}
+
+#[test]
+fn a_hidden_pointer_comes_back_when_pressed() {
+    let mut t = window();
+    t.move_to(vec2(10.0, 10.0));
+    t.ui.hide_pointer();
+    t.press();
+    assert!(!t.ui.is_pointer_hidden());
+}
+
+#[test]
+fn a_hidden_pointer_takes_its_tooltip_along() {
+    let mut t = window();
+    let root = t.ui.root();
+    let button = t.ui.add(root, Button::new("Play").tooltip("Starts the film"));
+    t.hover(button);
+    t.advance(Duration::from_secs(1));
+    let with_tooltip = t.ui.paint().items.len();
+    t.ui.hide_pointer();
+    assert!(t.ui.needs_redraw());
+    let without = t.ui.paint().items.len();
+    assert!(without < with_tooltip);
+    t.advance(Duration::from_secs(1));
+    assert_eq!(t.ui.paint().items.len(), without, "it stays away while the pointer is hidden");
+}
+
+#[test]
+fn closing_without_a_hook_just_closes() {
+    assert!(window().ui.request_close());
+}
+
+#[test]
+fn the_hook_can_keep_the_window_open() {
+    let mut t = window();
+    t.ui.insert_state(0);
+    t.ui.before_close(|ui| {
+        *ui.state_mut::<i32>() += 1;
+        *ui.state::<i32>() == 2
+    });
+    assert!(!t.ui.request_close());
+    assert!(t.ui.request_close());
+    assert_eq!(*t.ui.state::<i32>(), 2);
+}
+
+#[test]
+fn quitting_runs_the_hook_but_cannot_be_stopped() {
+    let mut t = window();
+    t.ui.insert_state(0);
+    t.ui.before_close(|ui| {
+        *ui.state_mut::<i32>() += 1;
+        false
+    });
+    t.ui.quit();
+    assert!(t.ui.request_close());
+    assert!(t.ui.request_close(), "asking again does not run it twice");
+    assert_eq!(*t.ui.state::<i32>(), 1);
+}
+
+#[test]
+fn a_hook_can_replace_itself() {
+    let mut t = window();
+    t.ui.before_close(|ui| {
+        ui.before_close(|_| true);
+        false
+    });
+    assert!(!t.ui.request_close());
+    assert!(t.ui.request_close());
+}
+
+#[test]
+fn signals_sent_by_the_hook_are_handled_before_the_window_closes() {
+    let mut t = window();
+    t.ui.insert_state(false);
+    let root = t.ui.root();
+    let button = t.ui.add(root, Button::new("Save"));
+    t.ui.connect(button, Button::PRESSED, |ui, _| *ui.state_mut::<bool>() = true);
+    t.ui.before_close(move |ui| {
+        ui.emit(button, Button::PRESSED, ());
+        true
+    });
+    assert!(t.ui.request_close());
+    assert!(*t.ui.state::<bool>());
+}

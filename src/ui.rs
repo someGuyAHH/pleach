@@ -62,6 +62,9 @@ struct Popup {
     restore_focus: Option<NodeId>,
 }
 
+/// Returns whether the window may close.
+type CloseFn = Box<dyn FnMut(&mut Ui) -> bool>;
+
 /// Returns whether the timer goes on.
 type TimerFn = Box<dyn FnMut(&mut Ui) -> bool>;
 
@@ -179,6 +182,9 @@ pub struct Ui {
     pub(crate) clipboard: Box<dyn Clipboard>,
     pub(crate) title: Option<String>,
     pub(crate) quit: bool,
+    pub(crate) fullscreen: bool,
+    pointer_hidden: bool,
+    before_close: Option<CloseFn>,
 }
 
 impl Default for Ui {
@@ -231,6 +237,9 @@ impl Ui {
             clipboard: Box::new(LocalClipboard::default()),
             title: None,
             quit: false,
+            fullscreen: false,
+            pointer_hidden: false,
+            before_close: None,
         }
     }
 
@@ -591,9 +600,52 @@ impl Ui {
         self.title = Some(title.into());
     }
 
-    /// Closes the window after the current event.
+    /// Closes the window after the current event. The [`Ui::before_close`] hook still runs, but
+    /// cannot stop it.
     pub fn quit(&mut self) {
         self.quit = true;
+    }
+
+    /// Runs `f` when the window is about to close, for example to save settings. Return `false` to
+    /// keep it open when the user closes it. Replaces an earlier hook.
+    ///
+    /// It does not run when the process is killed.
+    pub fn before_close(&mut self, f: impl FnMut(&mut Ui) -> bool + 'static) {
+        self.before_close = Some(Box::new(f));
+    }
+
+    /// Runs the [`Ui::before_close`] hook and returns whether the window should close. This is what
+    /// the window's close button does; call it yourself in tests or your own event loop.
+    pub fn request_close(&mut self) -> bool {
+        let Some(mut f) = self.before_close.take() else { return true };
+        let close = f(self) || self.quit;
+        if !close {
+            // Unless it has put another one in its place.
+            self.before_close.get_or_insert(f);
+        }
+        self.flush();
+        close
+    }
+
+    /// Lets the window cover the whole screen it is on, or puts it back.
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        self.fullscreen = fullscreen;
+    }
+
+    /// Whether the window covers the whole screen. On X11 this is what was last asked for, since the
+    /// desktop does not report changes it makes on its own.
+    pub fn is_fullscreen(&self) -> bool {
+        self.fullscreen
+    }
+
+    /// Hides the pointer until it moves or a button is pressed.
+    pub fn hide_pointer(&mut self) {
+        self.hide_tooltip();
+        self.pointer_hidden = true;
+    }
+
+    pub fn is_pointer_hidden(&self) -> bool {
+        self.pointer_hidden
     }
 
     pub fn clipboard(&mut self) -> &mut dyn Clipboard {
@@ -765,7 +817,9 @@ impl Ui {
         self.layout();
         match input {
             Input::PointerMoved(p) => {
-                self.pointer = Some(p);
+                if self.pointer.replace(p) != Some(p) {
+                    self.pointer_hidden = false;
+                }
                 self.update_hover();
                 if let Some(id) = self.captured.map(|c| c.0).or(self.hovered) {
                     self.deliver(id, &Event::Move { pos: p });
@@ -805,6 +859,7 @@ impl Ui {
     }
 
     fn press(&mut self, button: MouseButton) {
+        self.pointer_hidden = false;
         let Some(pos) = self.pointer else { return };
         self.hide_tooltip();
         if let Some(p) = self.popups.last()
@@ -1064,7 +1119,7 @@ impl Ui {
     }
 
     fn tooltip(&self) -> Option<&str> {
-        self.captured.is_none().then_some(())?;
+        (self.captured.is_none() && !self.pointer_hidden).then_some(())?;
         let text = self.ancestors(self.hovered?).map(|n| &self.node(n).props.tooltip).find(|t| !t.is_empty())?;
         Some(text)
     }

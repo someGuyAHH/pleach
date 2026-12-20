@@ -17,7 +17,7 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{self, NamedKey, PhysicalKey},
     raw_window_handle::HasWindowHandle,
-    window::{CursorIcon, Window, WindowId},
+    window::{CursorIcon, Fullscreen, Window, WindowId},
 };
 
 use crate::{
@@ -92,6 +92,8 @@ impl App {
             cursor: Cursor::Arrow,
             min: Vec2::ZERO,
             typing: false,
+            pointer_hidden: false,
+            fullscreen: Follow::default(),
         };
         event_loop.run_app(&mut runner)?;
         runner.error.map_or(Ok(()), Err)
@@ -148,6 +150,26 @@ struct Runner {
     cursor: Cursor,
     min: Vec2,
     typing: bool,
+    pointer_hidden: bool,
+    fullscreen: Follow,
+}
+
+/// Keeps a setting in step with the window when either side can change it, and the window may take
+/// a while to follow.
+#[derive(Default)]
+struct Follow {
+    asked: bool,
+    seen: bool,
+}
+
+impl Follow {
+    /// Returns what both sides should agree on, and whether the window still has to be told.
+    fn step(&mut self, wanted: bool, actual: bool) -> (bool, bool) {
+        let tell = wanted != self.asked;
+        let moved = std::mem::replace(&mut self.seen, actual) != actual;
+        self.asked = if !tell && moved { actual } else { wanted };
+        (self.asked, tell)
+    }
 }
 
 impl Runner {
@@ -209,6 +231,7 @@ impl Runner {
     /// Carries changes made by the interface over to the window.
     fn sync(&mut self, event_loop: &ActiveEventLoop) {
         if self.ui.quit {
+            self.ui.request_close();
             return event_loop.exit();
         }
         let min = self.window_min();
@@ -219,6 +242,17 @@ impl Runner {
         let Some(s) = &self.screen else { return };
         if let Some(t) = self.ui.title.take() {
             s.window.set_title(&t);
+        }
+        let actual = s.window.fullscreen().is_some();
+        let (fullscreen, tell) = self.fullscreen.step(self.ui.fullscreen, actual);
+        self.ui.fullscreen = fullscreen;
+        if tell {
+            s.window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+        }
+        let hidden = self.ui.is_pointer_hidden();
+        if hidden != self.pointer_hidden {
+            self.pointer_hidden = hidden;
+            s.window.set_cursor_visible(!hidden);
         }
         let cursor = self.ui.cursor();
         if cursor != self.cursor {
@@ -275,7 +309,11 @@ impl ApplicationHandler for Runner {
         let scale = self.ui.scale();
         self.ui.tick(Instant::now());
         match event {
-            WindowEvent::CloseRequested => return event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if self.ui.request_close() {
+                    return event_loop.exit();
+                }
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.draw() {
                     self.fail(event_loop, e);
@@ -426,6 +464,19 @@ fn gtk_is_dark(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_window_is_told_once_and_its_own_changes_are_taken_over() {
+        let mut f = Follow::default();
+        assert_eq!(f.step(false, false), (false, false));
+        assert_eq!(f.step(true, false), (true, true));
+        assert_eq!(f.step(true, false), (true, false), "still on its way");
+        assert_eq!(f.step(true, true), (true, false));
+        assert_eq!(f.step(true, false), (false, false), "the desktop took it out of fullscreen");
+        assert_eq!(f.step(true, false), (true, true), "and it can be asked for again");
+        assert_eq!(f.step(false, true), (false, true));
+        assert_eq!(f.step(false, false), (false, false));
+    }
 
     #[test]
     fn reads_the_desktop_colour_scheme() {

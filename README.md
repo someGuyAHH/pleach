@@ -139,6 +139,31 @@ fn build(ui: &mut Ui) {
 
 `run` never waits. It queues the closure, wakes the window, and returns `false` once the window has closed. Closures run in order, and however many are waiting, the window is redrawn once. The label in the example might be gone by the time its closure runs, so check with `ui.contains` if you remove nodes.
 
+## The window
+
+`ui.set_fullscreen(true)` covers the screen and `ui.is_fullscreen()` tells whether it does. `ui.hide_pointer()` hides the pointer until it moves or a button is pressed. `ui.set_title` and `ui.quit` do what they say.
+
+To save something before the window closes, or to ask first, use the hook:
+
+```rust
+use pleach::prelude::*;
+
+struct Document { saved: bool }
+
+fn build(ui: &mut Ui) {
+    ui.insert_state(Document { saved: false });
+    let root = ui.root();
+    let warning = ui.add(root, Label::new("Save your work, or close again to lose it.").visible(false));
+    ui.before_close(move |ui| {
+        let close = ui.state::<Document>().saved || ui.props(warning).visible;
+        ui.show(warning);
+        close // false keeps the window open
+    });
+}
+```
+
+It also runs for `ui.quit()`, but what it returns then makes no difference.
+
 ## Zoom
 
 Every app can be zoomed from 50% to 300% with Ctrl+Plus and Ctrl+Minus, and Ctrl+0 goes back to normal. Nothing needs to be set up. The whole interface is laid out again at the new size, so text stays sharp. The window grows when the content needs more room, and zooming in stops when it would no longer fit on the screen.
@@ -247,10 +272,13 @@ assert!(t.ui[check].get_on());
 | `reparent()`, `move_child()` | `ui.reparent`, `ui.move_to` |
 | `Timer` | `ui.after`, `ui.every` |
 | `content_scale_factor` | `ui.set_zoom` |
+| `call_deferred` from a thread | `remote.run` |
+| `NOTIFICATION_WM_CLOSE_REQUEST` | `ui.before_close` |
 
 ## Limits
 
 - Tested on Linux, with X11 and Wayland. It compiles for Windows and macOS, but has not been run there.
+- On X11, `ui.is_fullscreen` does not notice when the desktop itself changes it, for example through a window menu.
 - One window per application. Menus and tooltips are drawn inside it, so they cannot reach past its edge.
 - No screen reader support, right-to-left editing or animation.
 
