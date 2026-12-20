@@ -48,6 +48,9 @@ fn rendering() {
     clipping_is_exact(&mut gpu);
     scale_only_adds_detail(&mut gpu);
     many_glyph_sizes_survive_a_full_atlas(&mut gpu);
+    looks_move_fade_and_scale(&mut gpu);
+    looks_nest_and_clip(&mut gpu);
+    a_scaled_letter_keeps_its_shape(&mut gpu);
     examples(&mut gpu);
 }
 
@@ -160,6 +163,75 @@ fn many_glyph_sizes_survive_a_full_atlas(gpu: &mut Headless) {
         let ink = band.flat_map(|y| (0..w).map(move |x| (x, y))).filter(|(x, y)| pixel(&img, *x, *y).r < 60).count();
         assert!(ink > 500, "row {i} is missing");
     }
+}
+
+/// A red square of 20 by 20 pixels with its corner at 20, 20.
+fn square(t: &mut Harness) -> (Handle<MarginContainer>, Handle<ColorRect>) {
+    let root = t.ui.root();
+    let area = t.ui.add(root, MarginContainer::new(20.0));
+    (area, t.ui.add(area, ColorRect::new(RED).min_size((20.0, 20.0)).h(Align::Start).v(Align::Start)))
+}
+
+fn looks_move_fade_and_scale(gpu: &mut Headless) {
+    let mut t = Harness::new(100.0, 100.0);
+    let (_, node) = square(&mut t);
+    let mut check = |look: Look, points: &[(u32, u32, Color)]| {
+        t.ui.set_look(node, look);
+        let img = gpu.capture(&mut t.ui).unwrap();
+        for (x, y, c) in points {
+            assert!(close(pixel(&img, *x, *y), *c), "{look:?} at {x}, {y}: {:?}", pixel(&img, *x, *y));
+        }
+    };
+    let plain = Look::default();
+    check(plain, &[(19, 30, PANEL), (20, 20, RED), (39, 39, RED), (40, 30, PANEL)]);
+    // Fractions of a pixel are rounded, so the edges stay sharp.
+    let moved = Look { offset: vec2(30.4, 10.0), ..plain };
+    check(moved, &[(20, 20, PANEL), (49, 35, PANEL), (50, 30, RED), (69, 49, RED), (70, 35, PANEL)]);
+    check(Look { opacity: 0.5, ..plain }, &[(30, 30, PANEL.mix(RED, 0.5)), (19, 30, PANEL)]);
+    check(Look { opacity: 0.0, ..plain }, &[(30, 30, PANEL)]);
+    check(Look { scale: 2.0, ..plain }, &[(9, 30, PANEL), (10, 10, RED), (49, 49, RED), (50, 30, PANEL)]);
+    check(Look { scale: 0.5, ..plain }, &[(24, 30, PANEL), (25, 25, RED), (34, 34, RED), (35, 30, PANEL)]);
+    check(Look { scale: 0.0, ..plain }, &[(30, 30, PANEL)]);
+}
+
+fn looks_nest_and_clip(gpu: &mut Headless) {
+    let mut t = Harness::new(100.0, 100.0);
+    let root = t.ui.root();
+    let area = t.ui.add(root, Control);
+    let scroll = t.ui.add(area, ScrollContainer::new().min_size((40.0, 40.0)));
+    let node = t.ui.add(scroll, ColorRect::new(RED).min_size((20.0, 20.0)).h(Align::Start));
+    // The clip of a container moves and grows along with it.
+    t.ui.set_look(scroll, Look { offset: vec2(50.0, 0.0), ..Look::default() });
+    t.ui.set_look(node, Look { offset: vec2(30.0, 0.0), opacity: 0.5, ..Look::default() });
+    let img = gpu.capture(&mut t.ui).unwrap();
+    let half = PANEL.mix(RED, 0.5);
+    for (x, c) in [(79, PANEL), (80, half), (89, half), (90, PANEL)] {
+        assert!(close(pixel(&img, x, 10), c), "at {x}: {:?}", pixel(&img, x, 10));
+    }
+    // A disabled node fades once, on top of its look.
+    t.ui.set_look(scroll, Look::default());
+    t.ui.set_look(node, Look { opacity: 0.5, ..Look::default() });
+    t.ui.props_mut(area).disabled = true;
+    t.ui.props_mut(node).disabled = true;
+    let img = gpu.capture(&mut t.ui).unwrap();
+    assert!(close(pixel(&img, 10, 10), PANEL.mix(RED, 0.225)), "{:?}", pixel(&img, 10, 10));
+}
+
+fn a_scaled_letter_keeps_its_shape(gpu: &mut Headless) {
+    let mut t = Harness::new(200.0, 100.0);
+    let root = t.ui.root();
+    let label = t.ui.add(root, Label::new("Hamburg").h(Align::Center).v(Align::Center));
+    let bounds = |img: &Image| {
+        let ink: Vec<_> = img.enumerate_pixels().filter(|(.., p)| p.0[0] < 120).map(|(x, y, _)| (x, y)).collect();
+        let (x, y) = (ink.iter().map(|p| p.0), ink.iter().map(|p| p.1));
+        let (w, h) = (x.clone().max().unwrap() - x.min().unwrap(), y.clone().max().unwrap() - y.min().unwrap());
+        (w as f32, h as f32, ink.len() as f32)
+    };
+    let one = bounds(&gpu.capture(&mut t.ui).unwrap());
+    t.ui.set_look(label, Look { scale: 2.0, ..Look::default() });
+    let two = bounds(&gpu.capture(&mut t.ui).unwrap());
+    assert!((two.0 / one.0 - 2.0).abs() < 0.1 && (two.1 / one.1 - 2.0).abs() < 0.17, "{one:?} {two:?}");
+    assert!((two.2 / one.2 - 4.0).abs() < 1.0, "{one:?} {two:?}");
 }
 
 fn examples(gpu: &mut Headless) {

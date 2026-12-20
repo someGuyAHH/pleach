@@ -1,6 +1,10 @@
 //! Opening a window and running the event loop.
 
-use std::{num::NonZeroU32, path::PathBuf, time::Instant};
+use std::{
+    num::NonZeroU32,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use glutin::{
     config::ConfigTemplateBuilder,
@@ -70,7 +74,9 @@ impl App {
         let event_loop = EventLoop::new()?;
         let mut ui = Ui::new();
         ui.set_clipboard(SystemClipboard(arboard::Clipboard::new().ok()));
-        ui.set_system_dark(desktop_is_dark());
+        let desktop = Desktop::read();
+        ui.set_system_dark(desktop.dark);
+        ui.set_motion(desktop.motion);
         ui.set_theme(self.theme);
         ui.resize(self.size, 1.0);
         let proxy = event_loop.create_proxy();
@@ -94,6 +100,8 @@ impl App {
             typing: false,
             pointer_hidden: false,
             fullscreen: Follow::default(),
+            last_frame: None,
+            next_frame: None,
         };
         event_loop.run_app(&mut runner)?;
         runner.error.map_or(Ok(()), Err)
@@ -153,6 +161,9 @@ struct Runner {
     typing: bool,
     pointer_hidden: bool,
     fullscreen: Follow,
+    last_frame: Option<Instant>,
+    /// When to draw again, if something moves and it is too early now.
+    next_frame: Option<Instant>,
 }
 
 /// Keeps a setting in step with the window when either side can change it, and the window may take
@@ -206,6 +217,7 @@ impl Runner {
         let Some(s) = &mut self.screen else { return Ok(()) };
         let size = s.window.inner_size();
         if size.width > 0 && size.height > 0 {
+            self.last_frame = Some(Instant::now());
             let (list, scale) = (self.ui.paint(), self.ui.scale());
             s.renderer.render(&list, &mut self.ui.text, (size.width, size.height), scale);
             s.window.pre_present_notify();
@@ -278,8 +290,15 @@ impl Runner {
             let z = self.ui.zoom();
             s.window.set_ime_cursor_area(LogicalPosition::new(c.x * z, c.y * z), LogicalSize::new(c.w * z, c.h * z));
         }
+        self.next_frame = None;
         if self.ui.needs_redraw() {
-            s.window.request_redraw();
+            // Drawing usually waits for the screen. Where it does not, such as behind other windows on
+            // some drivers, an animation must not run as fast as the processor can go.
+            let now = Instant::now();
+            match self.last_frame.map(|last| last + shortest_frame(&s.window)).filter(|at| *at > now) {
+                Some(at) if self.ui.is_moving() => self.next_frame = Some(at),
+                _ => s.window.request_redraw(),
+            }
         }
     }
 }
@@ -362,13 +381,20 @@ impl ApplicationHandler for Runner {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.ui.tick(Instant::now());
         self.sync(event_loop);
-        event_loop.set_control_flow(self.ui.next_tick().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        let next = self.ui.next_tick().into_iter().chain(self.next_frame).min();
+        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.ui.inbox.close();
         self.screen = None;
     }
+}
+
+/// Three quarters of the time the screen shows a frame, which leaves room for frames that start late.
+fn shortest_frame(window: &Window) -> Duration {
+    let rate = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000);
+    Duration::from_secs_f64(750.0 / f64::from(rate.max(1_000)))
 }
 
 fn mods(m: keyboard::ModifiersState) -> Mods {
@@ -438,18 +464,28 @@ impl Clipboard for SystemClipboard {
     }
 }
 
-/// Reads the colour scheme from the settings of KDE or GTK, since X11 has no way to ask for it.
-/// Platforms that do have one override this once the window is open.
-fn desktop_is_dark() -> bool {
-    let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))
-    else {
-        return false;
-    };
-    let read = |file: &str| std::fs::read_to_string(config.join(file)).unwrap_or_default();
-    let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
-    if kde { kde_is_dark(&read("kdeglobals")) } else { gtk_is_dark(&read("gtk-3.0/settings.ini")) }
+/// What the settings of KDE or GTK say, since X11 has no way to ask for it. Platforms that know
+/// whether the desktop is dark override that once the window is open.
+struct Desktop {
+    dark: bool,
+    motion: bool,
+}
+
+impl Desktop {
+    fn read() -> Self {
+        let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"));
+        let Some(config) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(home) else {
+            return Desktop { dark: false, motion: true };
+        };
+        let read = |file: &str| std::fs::read_to_string(config.join(file)).unwrap_or_default();
+        let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
+        let text = read(if kde { "kdeglobals" } else { "gtk-3.0/settings.ini" });
+        if kde {
+            Desktop { dark: kde_is_dark(&text), motion: kde_has_motion(&text) }
+        } else {
+            Desktop { dark: gtk_is_dark(&text), motion: gtk_has_motion(&text) }
+        }
+    }
 }
 
 fn ini_value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
@@ -475,6 +511,14 @@ fn kde_is_dark(text: &str) -> bool {
 fn gtk_is_dark(text: &str) -> bool {
     let get = |k| ini_value(text, "[Settings]", k).unwrap_or_default().to_lowercase();
     matches!(get("gtk-application-prefer-dark-theme").as_str(), "1" | "true") || get("gtk-theme-name").contains("dark")
+}
+
+fn kde_has_motion(text: &str) -> bool {
+    ini_value(text, "[KDE]", "AnimationDurationFactor").and_then(|v| v.parse::<f32>().ok()) != Some(0.0)
+}
+
+fn gtk_has_motion(text: &str) -> bool {
+    !matches!(ini_value(text, "[Settings]", "gtk-enable-animations"), Some("0" | "false"))
 }
 
 #[cfg(test)]
@@ -503,6 +547,15 @@ mod tests {
         assert_eq!(named_key(NamedKey::AudioVolumeMute), Key::Mute);
         assert_eq!(named_key(NamedKey::F11), Key::F(11));
         assert_eq!(named_key(NamedKey::MediaFastForward), Key::Other);
+    }
+
+    #[test]
+    fn reads_whether_the_desktop_wants_motion() {
+        assert!(kde_has_motion("") && gtk_has_motion(""));
+        assert!(kde_has_motion("[KDE]\nAnimationDurationFactor=0.5\n"));
+        assert!(!kde_has_motion("[General]\nx=1\n[KDE]\nAnimationDurationFactor=0\n"));
+        assert!(gtk_has_motion("[Settings]\ngtk-enable-animations=true"));
+        assert!(!gtk_has_motion("[Settings]\ngtk-enable-animations=false"));
     }
 
     #[test]

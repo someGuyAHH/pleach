@@ -155,8 +155,8 @@ impl Views {
     /// Lets every view in `list` that needs it draw a new frame.
     pub unsafe fn update(&mut self, gl: &glow::Context, list: &DrawList, scale: f32) {
         for item in &list.items {
-            if let Shape::View { rect, surface, .. } = &item.shape {
-                let [left, top, right, bottom] = edges(*rect, scale);
+            if let Shape::View { layout, surface, .. } = &item.shape {
+                let [left, top, right, bottom] = edges(*layout, scale);
                 unsafe { self.update_one(gl, surface, ((right - left) as u32, (bottom - top) as u32)) };
             }
         }

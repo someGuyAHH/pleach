@@ -188,7 +188,8 @@ pub struct KeyPress {
     pub repeat: bool,
 }
 
-/// What happened to a widget. Positions are in window coordinates, like [`Cx::rect`].
+/// What happened to a widget. Positions are in window coordinates and match
+/// [`Cx::rect`], also while the node has a [`Look`](crate::Look).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Enter,
@@ -222,6 +223,16 @@ pub enum Event {
     Blur,
     /// Something inside should be scrolled into view.
     Reveal(Rect),
+}
+
+impl Event {
+    /// Where the pointer is, for the events that say so.
+    pub(crate) fn pos_mut(&mut self) -> Option<&mut Vec2> {
+        match self {
+            Event::Press { pos, .. } | Event::Move { pos } | Event::Release { pos, .. } => Some(pos),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

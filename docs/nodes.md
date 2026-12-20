@@ -90,6 +90,22 @@ All indexes start at 0.
 
 `ui.is_pointer_over(node)` is true while the pointer is over a node or anything inside it, and `ui.on_pointer_over(node, |ui, over| ...)` runs when that changes. Both work for every node, including the ones the pointer passes through. A menu counts as part of the node that opened it.
 
+### Look
+
+`ui.set_look(node, look)` changes how a node and everything in it is shown, without a new layout. `ui.look(node)` returns the current one.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `opacity` | `1.0` | At `0.0` the node also lets the pointer through |
+| `offset` | `(0, 0)` | Moves it, in logical pixels |
+| `scale` | `1.0` | Grows or shrinks it from its middle |
+
+- `ui.tween(node, Tween::new(look, time))` gets there over time. `.ease(...)` takes `Ease::Linear`, `In`, `Out` (the default) or `InOut`, and `.then(|ui| ...)` runs something at the end.
+- A new tween or `set_look` replaces the running tween, and its `then` does not run.
+- `ui.rect(node)` is still the rectangle from the layout. Events and `cx.rect()` inside a widget match each other as always.
+- A `GlView` keeps drawing at the size the layout gave it, and the finished picture is scaled.
+- A fully transparent node can still get focus from the keyboard, so hide it as well.
+
 ### Keyboard
 
 Tab and Shift+Tab move between input nodes and tab rows. Keys listed below work while the node has focus. `ui.focus(node)` moves focus from code.

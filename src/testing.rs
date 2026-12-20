@@ -24,6 +24,8 @@ use crate::{
 };
 
 /// A [`Ui`] with its own clock and helpers that act like a user.
+///
+/// Motion is off, so changes show at once. Turn it on with [`Ui::set_motion`] to test animations.
 pub struct Harness {
     pub ui: Ui,
     now: Instant,
@@ -32,6 +34,7 @@ pub struct Harness {
 impl Harness {
     pub fn new(width: f32, height: f32) -> Self {
         let mut ui = Ui::new();
+        ui.set_motion(false);
         ui.resize(vec2(width, height), 1.0);
         let now = Instant::now();
         ui.tick(now);
@@ -44,12 +47,16 @@ impl Harness {
         self.ui.rect(node)
     }
 
-    /// Lets time pass, in small steps so that repeating timers run as they would for real.
+    /// Lets time pass, in small steps so that repeating timers run as they would for real. While
+    /// something moves, each step of 10 milliseconds is a frame.
     pub fn advance(&mut self, time: Duration) {
         let end = self.now + time;
         while self.now < end {
             self.now = (self.now + Duration::from_millis(10)).min(end);
             self.ui.tick(self.now);
+            if self.ui.is_moving() {
+                self.ui.paint();
+            }
         }
     }
 

@@ -123,6 +123,30 @@ fn build(ui: &mut Ui) {
 
 The window is only redrawn when something changes, and the program sleeps the rest of the time.
 
+## Animation
+
+A `Look` is how a node and everything in it is shown: its opacity, offset and scale. It needs no new layout, and clicks go to what is seen. A `Tween` changes it over time:
+
+```rust
+use std::time::Duration;
+use pleach::prelude::*;
+
+fn fade(ui: &mut Ui, controls: NodeId, visible: bool) {
+    let time = Duration::from_millis(200);
+    if visible {
+        ui.show(controls);
+        ui.tween(controls, Tween::new(Look::default(), time));
+    } else {
+        let gone = Look { opacity: 0.0, offset: vec2(0.0, 12.0), ..Look::default() };
+        ui.tween(controls, Tween::new(gone, time).ease(Ease::In).then(move |ui| ui.hide(controls)));
+    }
+}
+```
+
+A new tween starts from where the last one got to. For anything else that moves, `ui.on_frame(|ui, passed| ...)` runs before every frame until it returns `false`.
+
+Frames are only drawn while something moves. If the desktop is set to show no animations, everything jumps to its end. `ui.set_motion` changes that.
+
 ## Other threads
 
 A `Ui` stays on one thread. For slow work, take a `Remote` to another thread and send the result back:
@@ -290,7 +314,8 @@ assert!(t.ui[check].get_on());
 - On X11, `ui.is_fullscreen` does not notice when the desktop itself changes it, for example through a window menu.
 - A `GlView` is always opaque, and cannot get at the native display, which some kinds of hardware video decoding need.
 - One window per application. Menus and tooltips are drawn inside it, so they cannot reach past its edge.
-- No screen reader support, right-to-left editing or animation.
+- No screen reader support or right-to-left editing.
+- Parts of a node that overlap show through each other while it fades. Text in a scaled node is a little soft.
 
 ## Development
 

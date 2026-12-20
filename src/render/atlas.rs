@@ -14,8 +14,6 @@ impl Shelves {
 
     /// Finds room for a `w` by `h` image. Returns its top-left corner, or `None` if it is full.
     pub fn add(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
-        // One spare pixel keeps neighbours from bleeding into each other.
-        let (w, h) = (w + 1, h + 1);
         if w > self.size {
             return None;
         }

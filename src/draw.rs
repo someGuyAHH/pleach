@@ -8,6 +8,7 @@ use std::{
 
 use crate::{
     geom::{Color, Rect, Vec2, vec2},
+    motion::{Look, Placement},
     render::GlSurface,
     text::TextLayout,
     theme::Style,
@@ -90,10 +91,12 @@ pub enum Shape {
         width: f32,
         color: Color,
     },
+    /// `scale` enlarges the finished letters around `pos`.
     Text {
         layout: Rc<TextLayout>,
         pos: Vec2,
         color: Color,
+        scale: f32,
     },
     /// `uv` picks part of the texture, in fractions.
     Image {
@@ -103,11 +106,41 @@ pub enum Shape {
         alpha: f32,
     },
     /// What a [`GlView`](crate::GlView) shows.
+    /// Drawn at the size of `layout` and stretched to `rect`, which differ
+    /// while the node has a [`Look`].
     View {
         rect: Rect,
+        layout: Rect,
         surface: GlSurface,
         alpha: f32,
     },
+}
+
+impl Shape {
+    fn place(&mut self, at: Placement) {
+        let k = at.scale;
+        match self {
+            Shape::Box { rect, radii, border_width, .. } => {
+                *rect = at.rect(*rect);
+                radii.iter_mut().for_each(|r| *r *= k);
+                *border_width *= k;
+            }
+            Shape::Shadow { rect, radius, blur, .. } => {
+                *rect = at.rect(*rect);
+                *radius *= k;
+                *blur *= k;
+            }
+            Shape::Line { from, to, width, .. } => {
+                (*from, *to) = (at.point(*from), at.point(*to));
+                *width *= k;
+            }
+            Shape::Text { pos, scale, .. } => {
+                *pos = at.point(*pos);
+                *scale *= k;
+            }
+            Shape::Image { rect, .. } | Shape::View { rect, .. } => *rect = at.rect(*rect),
+        }
+    }
 }
 
 /// A shape and the area it may touch.
@@ -126,17 +159,44 @@ pub struct DrawList {
 /// Records shapes into a [`DrawList`]. Widgets get one in [`Widget::draw`](crate::Widget::draw).
 pub struct Painter {
     pub(crate) list: DrawList,
+    /// In window coordinates.
     clips: Vec<Rect>,
     pub(crate) alpha: f32,
+    /// Whether the current node is inside a disabled one, which fades only once.
+    pub(crate) dimmed: bool,
+    /// Where the looks of the current node and those around it put things.
+    placement: Placement,
 }
 
 impl Painter {
     pub(crate) fn new(area: Rect) -> Self {
-        Painter { list: DrawList::default(), clips: vec![area], alpha: 1.0 }
+        Painter { list: DrawList::default(), clips: vec![area], alpha: 1.0, dimmed: false, placement: Placement::NONE }
     }
 
+    /// The area that can be drawn in, in the same coordinates as [`Cx::rect`](crate::Cx::rect).
     pub fn clip(&self) -> Rect {
+        self.placement.undo_rect(self.window_clip())
+    }
+
+    fn window_clip(&self) -> Rect {
         *self.clips.last().expect("the base clip is never popped")
+    }
+
+    /// Draws with a look from now on. Give what this returns to [`Painter::leave`].
+    pub(crate) fn enter(&mut self, look: Look, rect: Rect, pixels: f32) -> (f32, Placement) {
+        let before = (self.alpha, self.placement);
+        let mut at = self.placement.around(look.placement(rect));
+        // Text is placed on whole pixels, so everything else moves along with it.
+        if at.scale == 1.0 {
+            at.offset = vec2((at.offset.x * pixels).round(), (at.offset.y * pixels).round()) * (1.0 / pixels);
+        }
+        self.placement = at;
+        self.alpha *= look.opacity;
+        before
+    }
+
+    pub(crate) fn leave(&mut self, before: (f32, Placement)) {
+        (self.alpha, self.placement) = before;
     }
 
     /// Runs `f` with drawing limited to `rect`.
@@ -147,16 +207,19 @@ impl Painter {
     }
 
     pub(crate) fn push_clip(&mut self, rect: Rect) {
-        self.clips.push(self.clip().intersect(rect));
+        self.clips.push(self.window_clip().intersect(self.placement.rect(rect)));
     }
 
     pub(crate) fn pop_clip(&mut self) {
         self.clips.pop();
     }
 
-    fn push(&mut self, shape: Shape) {
-        let clip = self.clip();
+    fn push(&mut self, mut shape: Shape) {
+        let clip = self.window_clip();
         if clip.w > 0.0 && clip.h > 0.0 {
+            if self.placement != Placement::NONE {
+                shape.place(self.placement);
+            }
             self.list.items.push(DrawItem { shape, clip });
         }
     }
@@ -205,7 +268,7 @@ impl Painter {
     pub fn text(&mut self, layout: &Rc<TextLayout>, pos: Vec2, color: Color) {
         let visible = Rect::at(pos, layout.size()).intersect(self.clip().inset(-4.0));
         if visible.w > 0.0 && visible.h > 0.0 {
-            self.push(Shape::Text { layout: layout.clone(), pos, color: color.fade(self.alpha) });
+            self.push(Shape::Text { layout: layout.clone(), pos, color: color.fade(self.alpha), scale: 1.0 });
         }
     }
 
@@ -216,7 +279,7 @@ impl Painter {
     pub(crate) fn view(&mut self, rect: Rect, surface: &GlSurface) {
         let visible = rect.intersect(self.clip());
         if visible.w > 0.0 && visible.h > 0.0 {
-            self.push(Shape::View { rect, surface: surface.clone(), alpha: self.alpha });
+            self.push(Shape::View { rect, layout: rect, surface: surface.clone(), alpha: self.alpha });
         }
     }
 }

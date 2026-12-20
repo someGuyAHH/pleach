@@ -18,6 +18,7 @@ use crate::{
     cx::Cx,
     draw::{DrawList, Painter},
     geom::{Color, Rect, Vec2, vec2},
+    motion::{Look, OnFrame, Placement, Running, Tween},
     remote::{Inbox, Remote},
     scene::{IntoNode, Scene},
     shortcut::{Shortcut, ShortcutId},
@@ -90,6 +91,7 @@ enum Queued {
     Event(NodeId, Event),
     ClosePopup(NodeId),
     Shortcut(ShortcutId),
+    Call(Box<dyn FnOnce(&mut Ui)>),
 }
 
 /// Raw input for a [`Ui`]. [`App`](crate::App) produces these; send them yourself to embed the
@@ -187,6 +189,13 @@ pub struct Ui {
     queue: VecDeque<Queued>,
     flushing: bool,
     timers: SlotMap<TimerId, Timer>,
+    /// Only nodes that do not look the normal way.
+    looks: HashMap<NodeId, Look>,
+    /// Whether a look changed since the last frame.
+    looks_changed: bool,
+    tweens: Vec<Running>,
+    on_frame: Vec<OnFrame>,
+    motion: bool,
     /// The newest last.
     shortcuts: Vec<(ShortcutId, Shortcut)>,
     shortcut_handlers: SlotMap<ShortcutId, Option<ShortcutFn>>,
@@ -250,6 +259,11 @@ impl Ui {
             queue: VecDeque::new(),
             flushing: false,
             timers: SlotMap::with_key(),
+            looks: HashMap::new(),
+            looks_changed: false,
+            tweens: Vec::new(),
+            on_frame: Vec::new(),
+            motion: true,
             shortcuts: Vec::new(),
             shortcut_handlers: SlotMap::with_key(),
             now,
@@ -320,6 +334,8 @@ impl Ui {
         self.focused = lost(self.focused);
         self.captured = self.captured.filter(|(n, _)| !gone.contains(n));
         self.watched.retain(|n, _| !gone.contains(n));
+        self.looks.retain(|n, _| !gone.contains(n));
+        self.tweens.retain(|t| !gone.contains(&t.node));
         let handlers = &mut self.handlers;
         self.listeners.retain(|(n, _), list| {
             let keep = !gone.contains(n);
@@ -621,6 +637,7 @@ impl Ui {
                     self.deliver(id, &e);
                 }
                 Queued::ClosePopup(id) => self.close_popup(id),
+                Queued::Call(f) => f(self),
                 Queued::Shortcut(id) => {
                     // Taken out while it runs, so it may remove itself.
                     if let Some(mut f) = self.shortcut_handlers.get_mut(id).and_then(Option::take) {
@@ -870,6 +887,7 @@ impl Ui {
     fn place_popup(&mut self, i: usize) {
         let (id, owner) = (self.popups[i].root, self.popups[i].owner);
         let anchor = self.popups[i].anchor.unwrap_or_else(|| self.rect(owner));
+        let anchor = self.placement(owner).rect(anchor);
         let (min, win) = (self.measure(id), self.size);
         let size = vec2(min.x.max(anchor.w).min(win.x), min.y.min(win.y - 8.0));
         let (below, above) = (anchor.bottom() + 3.0, anchor.y - 3.0 - size.y);
@@ -1079,7 +1097,12 @@ impl Ui {
     }
 
     fn deliver(&mut self, id: NodeId, event: &Event) -> bool {
-        self.run(id, |w, cx| w.event(cx, event)).unwrap_or(false)
+        let at = self.placement(id);
+        let mut event = event.clone();
+        if at != Placement::NONE {
+            event.pos_mut().into_iter().for_each(|p| *p = at.undo(*p));
+        }
+        self.run(id, |w, cx| w.event(cx, &event)).unwrap_or(false)
     }
 
     /// The front-most node under a point. Open popups hide everything behind them, unless they are
@@ -1090,7 +1113,7 @@ impl Ui {
             if popup.anchor.is_some() || hit.is_some() {
                 return hit;
             }
-            if self.rect(popup.root).contains(p) {
+            if self.covers(popup.root, p) {
                 return Some(popup.root);
             }
         }
@@ -1102,6 +1125,11 @@ impl Ui {
     fn hit_in(&self, id: NodeId, p: Vec2, solid: &dyn Fn(NodeId) -> bool) -> Option<NodeId> {
         let n = self.nodes.get(id)?;
         let w = n.widget.as_deref()?;
+        let look = self.look(id);
+        if !look.is_visible() {
+            return None;
+        }
+        let p = look.placement(n.rect).undo(p);
         let inside = n.rect.contains(p);
         if n.placed != self.pass || (w.clips() && !inside) {
             return None;
@@ -1179,6 +1207,7 @@ impl Ui {
         if !self.is_enabled(id) {
             return Cursor::Arrow;
         }
+        let pos = self.placement(id).undo(pos);
         self.run(id, |w, cx| w.cursor(cx, pos)).unwrap_or_default()
     }
 
@@ -1267,7 +1296,8 @@ impl Ui {
     /// Where typed text goes, if the focused widget accepts any.
     pub(crate) fn text_caret(&mut self) -> Option<Rect> {
         let f = self.focused?;
-        self.run(f, |w, cx| w.text_caret(cx)).flatten()
+        let caret = self.run(f, |w, cx| w.text_caret(cx)).flatten()?;
+        Some(self.placement(f).rect(caret))
     }
 
     // ---- Popups and tooltips ----
@@ -1334,7 +1364,7 @@ impl Ui {
     fn close_popups_around(&mut self, pos: Vec2) -> bool {
         while let Some(p) = self.popups.last() {
             let (root, owner, attached) = (p.root, p.owner, p.anchor.is_none());
-            if self.rect(root).contains(pos) {
+            if self.covers(root, pos) {
                 break;
             }
             if attached {
@@ -1445,6 +1475,129 @@ impl Ui {
         (self.now.saturating_duration_since(self.blink_start).as_millis() / BLINK.as_millis()).is_multiple_of(2)
     }
 
+    // ---- Animation ----
+
+    /// How a node is shown right now. It changes with every frame of a tween.
+    pub fn look(&self, node: impl Into<NodeId>) -> Look {
+        self.looks.get(&node.into()).copied().unwrap_or_default()
+    }
+
+    /// Shows a node differently at once, and stops its tween.
+    pub fn set_look(&mut self, node: impl Into<NodeId>, look: Look) {
+        let id = node.into();
+        self.tweens.retain(|t| t.node != id);
+        self.put_look(id, look);
+    }
+
+    fn put_look(&mut self, id: NodeId, look: Look) {
+        if !self.contains(id) || self.look(id) == look {
+            return;
+        }
+        if look == Look::default() {
+            self.looks.remove(&id);
+        } else {
+            self.looks.insert(id, look);
+        }
+        self.looks_changed = true;
+        self.request_redraw();
+    }
+
+    /// Changes a node's look over time, from what it is now. A tween the node already has is
+    /// replaced, and what it would have done at its end is dropped.
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use pleach::prelude::*;
+    /// # fn build(ui: &mut Ui, bar: NodeId) {
+    /// let gone = Look { opacity: 0.0, ..Look::default() };
+    /// ui.tween(bar, Tween::new(gone, Duration::from_millis(200)).then(move |ui| ui.hide(bar)));
+    /// # }
+    /// ```
+    ///
+    /// The look stays when the tween is over, so showing that node again takes a tween back to
+    /// [`Look::default`] as well.
+    pub fn tween(&mut self, node: impl Into<NodeId>, tween: Tween) {
+        let id = node.into();
+        if !self.contains(id) {
+            return;
+        }
+        self.tweens.retain(|t| t.node != id);
+        let t = Running { node: id, from: self.look(id), start: None, tween };
+        if self.motion {
+            self.tweens.push(t);
+        } else {
+            self.finish(t);
+        }
+        self.request_redraw();
+    }
+
+    fn finish(&mut self, t: Running) {
+        self.put_look(t.node, t.tween.to);
+        self.queue.extend(t.tween.then.map(Queued::Call));
+    }
+
+    /// Runs `f` before every frame, with the time since the last one, until it returns `false`.
+    /// Until then, frames are drawn as fast as the screen shows them.
+    ///
+    /// It also runs when motion is turned off. Check [`Ui::motion`] if it only decorates.
+    pub fn on_frame(&mut self, f: impl FnMut(&mut Ui, Duration) -> bool + 'static) {
+        self.on_frame.push(OnFrame { run: Box::new(f), last: None });
+        self.request_redraw();
+    }
+
+    /// Whether tweens and the transitions of widgets take time. If not, they jump to their end.
+    /// [`App`](crate::App) starts with what the desktop is set to.
+    pub fn set_motion(&mut self, on: bool) {
+        self.motion = on;
+        if !on {
+            std::mem::take(&mut self.tweens).into_iter().for_each(|t| self.finish(t));
+            self.request_redraw();
+        }
+    }
+
+    pub fn motion(&self) -> bool {
+        self.motion
+    }
+
+    /// Whether the next frame will differ from this one without anything else happening.
+    pub(crate) fn is_moving(&self) -> bool {
+        !self.tweens.is_empty() || !self.on_frame.is_empty()
+    }
+
+    /// Moves everything on to the current time.
+    fn animate(&mut self) {
+        let now = self.now;
+        for mut t in std::mem::take(&mut self.tweens) {
+            let (look, done) = t.step(now);
+            if done {
+                self.finish(t);
+            } else {
+                self.put_look(t.node, look);
+                self.tweens.push(t);
+            }
+        }
+        for mut f in std::mem::take(&mut self.on_frame) {
+            let passed = f.last.replace(now).map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+            if (f.run)(self, passed) {
+                self.on_frame.push(f);
+            }
+        }
+    }
+
+    /// Where the looks of a node and everything around it put its points.
+    fn placement(&self, id: NodeId) -> Placement {
+        if self.looks.is_empty() {
+            return Placement::NONE;
+        }
+        let looks = self.ancestors(id).filter_map(|n| Some(self.looks.get(&n)?.placement(self.rect(n))));
+        looks.fold(Placement::NONE, |inner, outer| outer.around(inner))
+    }
+
+    /// Whether a node is seen at this point of the window, as far as its own rectangle goes.
+    fn covers(&self, id: NodeId, p: Vec2) -> bool {
+        self.rect(id).contains(self.placement(id).undo(p))
+    }
+
     // ---- Painting ----
 
     /// Whether anything changed since the last [`Ui::paint`].
@@ -1476,10 +1629,14 @@ impl Ui {
 
     /// Draws the whole interface into a list for a renderer.
     pub fn paint(&mut self) -> DrawList {
+        self.animate();
         self.layout();
+        if std::mem::take(&mut self.looks_changed) {
+            self.update_hover();
+        }
         self.flush();
         self.layout();
-        self.needs_redraw = false;
+        self.needs_redraw = self.is_moving();
         self.blinking = false;
         self.text.end_frame();
         let mut p = Painter::new(Rect::at(Vec2::ZERO, self.size));
@@ -1498,13 +1655,19 @@ impl Ui {
         let (rect, disabled, children) = (n.rect, n.props.disabled, n.children.clone());
         let Some(w) = n.widget.as_deref() else { return };
         let (clips, ring) = (w.clips(), w.focus_ring());
-        let seen = rect.intersect(p.clip());
-        if n.placed != self.pass || (clips && (seen.w <= 0.0 || seen.h <= 0.0)) {
+        let look = self.look(id);
+        if !look.is_visible() {
             return;
         }
-        let alpha = p.alpha;
-        if disabled && alpha == 1.0 {
-            p.alpha = 0.45;
+        let before = p.enter(look, rect, self.scale);
+        let seen = rect.intersect(p.clip());
+        if n.placed != self.pass || (clips && (seen.w <= 0.0 || seen.h <= 0.0)) {
+            return p.leave(before);
+        }
+        let dimmed = p.dimmed;
+        if disabled && !dimmed {
+            p.alpha *= 0.45;
+            p.dimmed = true;
         }
         // Leaves room for shadows and other small things drawn past the edges.
         let near = rect.inset(-32.0).intersect(p.clip());
@@ -1527,7 +1690,8 @@ impl Ui {
             let r = if t.radius > 0.0 { t.radius + 3.0 } else { 0.0 };
             p.rounded(rect.inset(-3.0), [r; 4], Color::TRANSPARENT, t.palette.accent, 2.0);
         }
-        p.alpha = alpha;
+        p.dimmed = dimmed;
+        p.leave(before);
     }
 
     fn paint_tooltip(&mut self, p: &mut Painter) {

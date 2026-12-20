@@ -170,6 +170,7 @@ fn drawing() {
     it_gets_physical_pixels(&mut gpu);
     it_only_draws_when_asked_or_resized(&mut gpu);
     moving_and_hiding_keep_it_alive(&mut gpu);
+    a_look_stretches_the_finished_picture(&mut gpu);
     a_mess_changes_nothing_else(&mut gpu);
     failing_to_set_up_is_reported_once(&mut gpu);
     two_views_keep_apart(&mut gpu);
@@ -273,6 +274,23 @@ fn moving_and_hiding_keep_it_alive(gpu: &mut Headless) {
     t.ui.props_mut(view).anchor = Anchor::FullRect;
     gpu.capture(&mut t.ui).unwrap();
     assert_eq!(take(&calls), [Call::Draw(50, 50), Call::Presented]);
+}
+
+fn a_look_stretches_the_finished_picture(gpu: &mut Headless) {
+    let mut t = Harness::new(100.0, 100.0);
+    let root = t.ui.root();
+    let (p, calls) = probe();
+    let view = t.ui.add(root, GlView::new(p));
+    gpu.capture(&mut t.ui).unwrap();
+    take(&calls);
+    t.ui.set_look(view, Look { scale: 0.5, offset: vec2(25.0, 0.0), ..Look::default() });
+    let img = gpu.capture(&mut t.ui).unwrap();
+    assert_eq!(take(&calls), [], "it keeps its size");
+    assert_eq!((pixel(&img, 50, 25), pixel(&img, 99, 74)), (RED, GREEN));
+    assert!(![RED, GREEN].contains(&pixel(&img, 49, 50)));
+    t.ui.redraw_view(view);
+    gpu.capture(&mut t.ui).unwrap();
+    assert_eq!(take(&calls)[0], Call::Draw(100, 100));
 }
 
 fn a_mess_changes_nothing_else(gpu: &mut Headless) {

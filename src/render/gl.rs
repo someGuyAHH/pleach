@@ -59,6 +59,12 @@ uniform sampler2D u_atlas;
 uniform sampler2D u_image;
 out vec4 color;
 
+// Letters match the screen pixel for pixel, unless they are scaled.
+vec4 letter() {
+    if (v_params.w > 0.0) return texture(u_atlas, v_uv);
+    return texelFetch(u_atlas, ivec2(v_uv * vec2(textureSize(u_atlas, 0))), 0);
+}
+
 vec4 premul(vec4 c) { return vec4(c.rgb * c.a, c.a); }
 
 // Signed distance to a rounded box. Radii run clockwise from the top left.
@@ -84,9 +90,9 @@ void main() {
         float t = 1.0 - smoothstep(-v_params.y, v_params.y * 1.5, d);
         color = premul(v_fill) * t * t;
     } else if (kind == 2) {
-        color = premul(v_fill) * texture(u_atlas, v_uv).a;
+        color = premul(v_fill) * letter().a;
     } else if (kind == 3) {
-        color = premul(texture(u_atlas, v_uv)) * v_fill.a;
+        color = premul(letter()) * v_fill.a;
     } else if (kind == 4) {
         vec2 a = v_pos - v_aux.xy, b = v_aux.zw - v_aux.xy;
         float h = clamp(dot(a, b) / max(dot(b, b), 1e-6), 0.0, 1.0);
@@ -119,7 +125,7 @@ struct Quad {
     /// Texture coordinates, or the two ends of a line.
     aux: [f32; 4],
     radii: [f32; 4],
-    /// Border or line width, blur, kind, unused.
+    /// Border or line width, blur, kind, and 1.0 for letters that need smoothing.
     params: [f32; 4],
     /// Left, top, right, bottom.
     clip: [f32; 4],
@@ -224,7 +230,7 @@ impl GlRenderer {
             }
             let u_size = gl.get_uniform_location(program, "u_size");
             let atlas_size = 1024;
-            let atlas = new_texture(&gl, atlas_size, atlas_size, None, glow::NEAREST)?;
+            let atlas = new_texture(&gl, atlas_size, atlas_size, None, glow::LINEAR)?;
             Ok(GlRenderer {
                 program,
                 vao,
@@ -388,29 +394,38 @@ impl GlRenderer {
                     q.aux = [uv.x, uv.y, uv.right(), uv.bottom()];
                     self.quads.push(q);
                 }
-                Shape::View { rect, surface, alpha } => {
+                Shape::View { rect, surface, alpha, .. } => {
                     self.use_texture(&mut batches, surface.0.id);
                     let mut q = quad(Kind::View, *rect, Color::WHITE.fade(*alpha));
                     // OpenGL puts the first row at the bottom.
                     q.aux = [0.0, 1.0, 1.0, 0.0];
                     self.quads.push(q);
                 }
-                Shape::Text { layout, pos, color } => {
+                Shape::Text { layout, pos, color, scale } => {
+                    // Scaled letters are placed as usual first, and then stretched as a whole.
+                    let (k, scaled) = (*scale, *scale != 1.0);
+                    let base = if scaled { Vec2::ZERO } else { *pos };
                     for run in layout.buffer.layout_runs() {
-                        let (top, bottom) = (pos.y + run.line_top, pos.y + run.line_top + run.line_height);
+                        let top = pos.y + run.line_top * k;
+                        let bottom = top + run.line_height * k;
                         if bottom < item.clip.y || top > item.clip.bottom() {
                             continue;
                         }
-                        let origin = Vec2::new(pos.x * s, ((pos.y + run.line_y) * s).round());
+                        let origin = Vec2::new(base.x * s, ((base.y + run.line_y) * s).round());
                         for g in run.glyphs {
                             let g = g.physical((origin.x, origin.y), s);
                             let Some(glyph) = self.glyph(text, g.cache_key) else { continue };
                             let (x, y) = (g.x + glyph.offset.0, g.y - glyph.offset.1);
                             let kind = if glyph.color { Kind::ColorGlyph } else { Kind::Glyph };
+                            let mut rect = [x as f32, y as f32, glyph.size.0 as f32, glyph.size.1 as f32];
+                            if scaled {
+                                let at = [pos.x * s, pos.y * s, 0.0, 0.0];
+                                rect = std::array::from_fn(|i| at[i] + rect[i] * k);
+                            }
                             self.quads.push(Quad {
-                                rect: [x as f32, y as f32, glyph.size.0 as f32, glyph.size.1 as f32],
+                                rect,
                                 aux: glyph.uv,
-                                params: [0.0, 0.0, kind as u32 as f32, 0.0],
+                                params: [0.0, 0.0, kind as u32 as f32, f32::from(scaled)],
                                 clip,
                                 fill: bytes(*color),
                                 ..Quad::default()
@@ -441,7 +456,9 @@ impl GlRenderer {
         let image = self.swash.get_image_uncached(&mut text.fonts, key);
         let glyph = image.filter(|i| i.placement.width > 0 && i.placement.height > 0).and_then(|i| {
             let (w, h) = (i.placement.width, i.placement.height);
-            let Some((x, y)) = self.shelves.add(w, h) else {
+            // Scaled letters also read the pixels around them, so those have to be empty.
+            let (wide, high) = (w as usize + 2, h as usize + 2);
+            let Some((x, y)) = self.shelves.add(w + 2, h + 2) else {
                 self.overflow = true;
                 return None;
             };
@@ -452,6 +469,11 @@ impl GlRenderer {
                     i.data.as_chunks::<4>().0.iter().flat_map(|c| [255, 255, 255, c[1]]).collect()
                 }
             };
+            let mut framed = vec![0; wide * high * 4];
+            for (i, row) in rgba.chunks_exact(w as usize * 4).enumerate() {
+                let at = ((i + 1) * wide + 1) * 4;
+                framed[at..at + row.len()].copy_from_slice(row);
+            }
             unsafe {
                 self.gl.active_texture(glow::TEXTURE0);
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
@@ -460,14 +482,14 @@ impl GlRenderer {
                     0,
                     x as i32,
                     y as i32,
-                    w as i32,
-                    h as i32,
+                    wide as i32,
+                    high as i32,
                     glow::RGBA,
                     glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(Some(&rgba)),
+                    glow::PixelUnpackData::Slice(Some(&framed)),
                 );
             }
-            let n = self.atlas_size as f32;
+            let (x, y, n) = (x + 1, y + 1, self.atlas_size as f32);
             Some(Glyph {
                 uv: [x as f32 / n, y as f32 / n, (x + w) as f32 / n, (y + h) as f32 / n],
                 offset: (i.placement.left, i.placement.top),
@@ -486,7 +508,7 @@ impl GlRenderer {
         self.shelves = Shelves::new(size);
         if size != self.atlas_size {
             unsafe {
-                if let Ok(t) = new_texture(&self.gl, size, size, None, glow::NEAREST) {
+                if let Ok(t) = new_texture(&self.gl, size, size, None, glow::LINEAR) {
                     self.gl.delete_texture(self.atlas);
                     self.atlas = t;
                 }
