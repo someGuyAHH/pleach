@@ -49,10 +49,11 @@ impl Scroll {
         Some(Rect::new(track.x, y, track.w, h))
     }
 
-    pub fn draw(&self, cx: &Cx, p: &mut Painter, view: Rect, content: f32) {
+    pub fn draw(&self, cx: &mut Cx, p: &mut Painter, view: Rect, content: f32) {
         if let Some(thumb) = self.thumb(view, content) {
             let st = State { hovered: self.hovered, pressed: self.grab.is_some(), ..State::default() };
             let s = cx.theme().style(Part::ScrollThumb, "", st);
+            let s = cx.smooth_style("scroll", s);
             p.rounded(thumb, [s.radius.min(thumb.w / 2.0); 4], s.fill, s.border, s.border_width);
         }
     }

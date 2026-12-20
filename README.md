@@ -145,6 +145,8 @@ fn fade(ui: &mut Ui, controls: NodeId, visible: bool) {
 
 A new tween starts from where the last one got to. For anything else that moves, `ui.on_frame(|ui, passed| ...)` runs before every frame until it returns `false`.
 
+Hovering, pressing and switching change over the theme's `transition`, which is 120 milliseconds. A widget of your own can do the same with `cx.smooth` and `cx.smooth_style`.
+
 Frames are only drawn while something moves. If the desktop is set to show no animations, everything jumps to its end. `ui.set_motion` changes that.
 
 ## Other threads

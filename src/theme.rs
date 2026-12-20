@@ -1,6 +1,6 @@
 //! Colours, sizes and the styles built from them.
 
-use std::{collections::HashMap, fmt, rc::Rc};
+use std::{collections::HashMap, fmt, rc::Rc, time::Duration};
 
 use crate::{
     geom::Color,
@@ -182,6 +182,8 @@ pub struct Theme {
     /// Space between children of a container.
     pub gap: f32,
     pub buttons: ButtonStyle,
+    /// How long hovering, pressing and switching take to show.
+    pub transition: Duration,
     /// The colours in use. Resolved when the theme is installed.
     pub palette: Palette,
     variations: HashMap<String, VariationFn>,
@@ -218,6 +220,7 @@ impl Theme {
             control_height: 32.0,
             gap: 8.0,
             buttons: ButtonStyle::Outlined,
+            transition: Duration::from_millis(120),
             palette: Palette::derive(light, accent, false),
             variations: HashMap::new(),
         }
@@ -304,6 +307,11 @@ impl Theme {
 
     pub fn button_style(mut self, v: ButtonStyle) -> Self {
         self.buttons = v;
+        self
+    }
+
+    pub fn transition(mut self, v: Duration) -> Self {
+        self.transition = v;
         self
     }
 

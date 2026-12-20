@@ -6,6 +6,7 @@ use crate::{
     draw::Painter,
     geom::{Rect, Vec2, vec2},
     layout::{self, Align},
+    motion::Value,
     scene::IntoNode,
     signal::Signal,
     text::{Font, TextLayout},
@@ -63,6 +64,30 @@ impl Cx<'_> {
         let mut s = self.theme().style(part, &props.variation, state);
         props.style.apply(&mut s);
         s
+    }
+
+    /// Follows `target` over the theme's [`transition`](Theme::transition), and returns where it has
+    /// got to. For use in [`Widget::draw`], with a different `key` for everything the widget moves.
+    ///
+    /// The first frame starts at the target, and so does a node that was hidden before.
+    pub fn smooth(&mut self, key: &'static str, target: f32) -> f32 {
+        match self.ui.smooth(self.id, (key, 0), Value::Number(target)) {
+            Value::Number(n) => n,
+            Value::Style(_) => target,
+        }
+    }
+
+    /// Like [`Cx::smooth`], for the colours and measures of a style.
+    pub fn smooth_style(&mut self, key: &'static str, target: Style) -> Style {
+        self.smooth_style_at(key, 0, target)
+    }
+
+    /// For widgets with several parts of the same kind.
+    pub(crate) fn smooth_style_at(&mut self, key: &'static str, index: usize, target: Style) -> Style {
+        match self.ui.smooth(self.id, (key, index), Value::Style(target)) {
+            Value::Style(s) => s,
+            Value::Number(_) => target,
+        }
     }
 
     /// Shapes text in the font of `style`.

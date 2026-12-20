@@ -18,7 +18,7 @@ use crate::{
     cx::Cx,
     draw::{DrawList, Painter},
     geom::{Color, Rect, Vec2, vec2},
-    motion::{Look, OnFrame, Placement, Running, Tween},
+    motion::{Look, OnFrame, Placement, Running, Smooth, Tween, Value},
     remote::{Inbox, Remote},
     scene::{IntoNode, Scene},
     shortcut::{Shortcut, ShortcutId},
@@ -62,6 +62,8 @@ struct Node {
     /// The width `min` was computed for, if it depends on one.
     assumed_width: Option<f32>,
     theme: Option<Rc<Theme>>,
+    /// What its widget moves with [`Cx::smooth`].
+    smooth: Vec<Smooth>,
 }
 
 struct Popup {
@@ -196,6 +198,10 @@ pub struct Ui {
     tweens: Vec<Running>,
     on_frame: Vec<OnFrame>,
     motion: bool,
+    /// Counts calls of [`Ui::paint`].
+    frame: u64,
+    /// Whether a widget was drawn on its way to another state in the last frame.
+    smoothing: bool,
     /// The newest last.
     shortcuts: Vec<(ShortcutId, Shortcut)>,
     shortcut_handlers: SlotMap<ShortcutId, Option<ShortcutFn>>,
@@ -264,6 +270,8 @@ impl Ui {
             tweens: Vec::new(),
             on_frame: Vec::new(),
             motion: true,
+            frame: 0,
+            smoothing: false,
             shortcuts: Vec::new(),
             shortcut_handlers: SlotMap::with_key(),
             now,
@@ -482,6 +490,7 @@ impl Ui {
     pub fn set_theme(&mut self, mut theme: Theme) {
         theme.resolve(self.system_dark);
         self.theme = Rc::new(theme);
+        self.skip_transitions();
         self.request_layout();
     }
 
@@ -489,6 +498,7 @@ impl Ui {
     pub fn set_theme_for(&mut self, node: impl Into<NodeId>, mut theme: Theme) {
         theme.resolve(self.system_dark);
         self.node_mut(node.into()).theme = Some(Rc::new(theme));
+        self.skip_transitions();
         self.request_layout();
     }
 
@@ -505,6 +515,7 @@ impl Ui {
             for theme in nodes.chain([&mut self.theme]) {
                 Rc::make_mut(theme).resolve(dark);
             }
+            self.skip_transitions();
             self.request_layout();
         }
     }
@@ -1561,7 +1572,29 @@ impl Ui {
 
     /// Whether the next frame will differ from this one without anything else happening.
     pub(crate) fn is_moving(&self) -> bool {
-        !self.tweens.is_empty() || !self.on_frame.is_empty()
+        !self.tweens.is_empty() || !self.on_frame.is_empty() || self.smoothing
+    }
+
+    /// See [`Cx::smooth`].
+    pub(crate) fn smooth(&mut self, id: NodeId, key: (&'static str, usize), to: Value) -> Value {
+        let time = self.theme_of(id).transition;
+        if !self.motion || time.is_zero() {
+            return to;
+        }
+        let (now, frame) = (self.now, self.frame);
+        let known = &mut self.node_mut(id).smooth;
+        let i = known.iter().position(|s| s.key == key).unwrap_or_else(|| {
+            known.push(Smooth::new(key, to));
+            known.len() - 1
+        });
+        let (value, moving) = known[i].step(to, now, time, frame);
+        self.smoothing |= moving;
+        value
+    }
+
+    /// Lets widgets start from their new look in the next frame, as if they had just appeared.
+    fn skip_transitions(&mut self) {
+        self.frame += 1;
     }
 
     /// Moves everything on to the current time.
@@ -1636,7 +1669,9 @@ impl Ui {
         }
         self.flush();
         self.layout();
-        self.needs_redraw = self.is_moving();
+        self.needs_redraw = false;
+        self.smoothing = false;
+        self.frame += 1;
         self.blinking = false;
         self.text.end_frame();
         let mut p = Painter::new(Rect::at(Vec2::ZERO, self.size));
@@ -1647,6 +1682,7 @@ impl Ui {
         if self.tooltip_shown {
             self.paint_tooltip(&mut p);
         }
+        self.needs_redraw |= self.is_moving();
         p.list
     }
 
@@ -1731,6 +1767,7 @@ impl Node {
             min: None,
             assumed_width: None,
             theme: None,
+            smooth: Vec::new(),
         }
     }
 

@@ -315,7 +315,8 @@ impl<const V: bool> Widget for SplitContainer<V> {
         let (Some(h), t) = (self.handle(cx), cx.theme()) else { return };
         let hot = self.grab.is_some() || cx.state().hovered;
         let size = if V { vec2(32.0, 4.0) } else { vec2(4.0, 32.0) };
-        let color = if hot { t.palette.accent } else { t.palette.edge };
+        let hot = cx.smooth("hot", if hot { 1.0 } else { 0.0 });
+        let color = t.palette.edge.mix(t.palette.accent, hot);
         p.rounded(h.centered(size), [t.radius.min(2.0); 4], color, color, 0.0);
     }
 
@@ -478,6 +479,7 @@ impl Widget for TabContainer {
         for (i, (title, tab)) in self.tabs(cx).into_iter().enumerate() {
             let on = i == self.current;
             let s = cx.style(Part::Tab, State { on, hovered: st.hovered && self.hot == Some(i), ..st });
+            let s = cx.smooth_style_at("tab", i, s);
             cx.draw_text(p, &title, tab, &s, Align::Center);
             let mark = line + 1.0;
             p.fill(Rect::new(tab.x, tab.bottom() - mark, tab.w, mark), s.border);

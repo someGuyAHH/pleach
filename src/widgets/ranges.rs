@@ -174,6 +174,7 @@ impl<const V: bool> Widget for Slider<V> {
         p.rounded(track, round, t.palette.line, Color::TRANSPARENT, 0.0);
         p.rounded(done, round, cx.style(Part::Progress, st).fill, Color::TRANSPARENT, 0.0);
         let s = cx.style(Part::Thumb, State { pressed: self.grab.is_some(), ..st });
+        let s = cx.smooth_style("thumb", s);
         p.rounded(thumb, [s.radius.min(7.0); 4], s.fill, s.border, s.border_width);
     }
 
@@ -350,6 +351,7 @@ impl Widget for SpinBox {
         for (b, dir) in Self::buttons(r, &s).into_iter().zip([-1, 1]) {
             let pressed = self.held.is_some_and(|h| h.0 == dir);
             let bs = t.style(Part::Button, "", State { hovered: st.hovered && self.hot == Some(dir), pressed, ..st });
+            let bs = cx.smooth_style(if dir == 1 { "up" } else { "down" }, bs);
             let round = if dir == 1 { (s.radius - s.border_width).max(0.0) } else { 0.0 };
             p.rounded(b, [0.0, round, round, 0.0], bs.fill, Color::TRANSPARENT, 0.0);
             p.fill(Rect { w: line, ..b }, t.palette.line);

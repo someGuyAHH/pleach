@@ -229,3 +229,115 @@ fn a_frame_handler_may_start_another_one() {
     assert_eq!(said(&mut t), ["inner"]);
     assert!(!t.ui.needs_redraw());
 }
+
+// ---- Widgets ----
+
+/// The colours of all boxes in a frame.
+fn fills(t: &mut Harness) -> Vec<Color> {
+    let shapes = t.ui.paint().items.into_iter().map(|i| i.shape);
+    shapes.filter_map(|s| if let Shape::Box { fill, .. } = s { Some(fill) } else { None }).collect()
+}
+
+/// The left edge of the last box, which is the knob of a switch.
+fn knob(t: &mut Harness) -> f32 {
+    let boxes = t.ui.paint().items.into_iter().map(|i| i.shape);
+    boxes.filter_map(|s| if let Shape::Box { rect, .. } = s { Some(rect.x) } else { None }).next_back().unwrap()
+}
+
+#[test]
+fn hover_fades_in_and_then_rests() {
+    let (mut t, b) = stage();
+    let before = fills(&mut t);
+    assert!(!t.ui.needs_redraw(), "the first frame does not animate");
+    t.hover(b);
+    assert_eq!(fills(&mut t), before, "the change starts from what was there");
+    t.advance(ms(40));
+    let between = fills(&mut t);
+    t.advance(ms(200));
+    let after = fills(&mut t);
+    assert!(between != before && between != after && before != after);
+    assert!(!t.ui.needs_redraw());
+
+    t.ui.set_motion(false);
+    t.move_to(vec2(300.0, 200.0));
+    assert_eq!(fills(&mut t), before);
+    assert!(!t.ui.needs_redraw());
+}
+
+#[test]
+fn a_switch_slides_and_can_turn_back_halfway() {
+    let mut t = Harness::new(100.0, 40.0);
+    t.ui.set_motion(true);
+    let root = t.ui.root();
+    let s = t.ui.add(root, Switch::new(""));
+    let off = knob(&mut t);
+    t.ui[s].set_on(true);
+    knob(&mut t);
+    t.advance(ms(40));
+    let between = knob(&mut t);
+    assert!(between > off && between < off + 16.0);
+    t.ui[s].set_on(false);
+    assert_eq!(knob(&mut t), between);
+    t.advance(ms(200));
+    assert_eq!(knob(&mut t), off);
+    t.ui[s].set_on(true);
+    knob(&mut t);
+    t.advance(ms(200));
+    assert_eq!(knob(&mut t), off + 16.0);
+}
+
+#[test]
+fn a_new_theme_and_nodes_that_come_back_do_not_animate() {
+    let (mut t, b) = stage();
+    t.ui.set_system_dark(true);
+    t.ui.paint();
+    assert!(!t.ui.needs_redraw());
+    t.ui.set_theme(Theme::pebble());
+    t.ui.paint();
+    assert!(!t.ui.needs_redraw());
+    t.ui.hide(b);
+    t.ui.paint();
+    t.ui.props_mut(b).variation = "primary".into();
+    t.ui.show(b);
+    t.ui.paint();
+    assert!(!t.ui.needs_redraw());
+}
+
+#[test]
+fn the_theme_sets_how_long_it_takes() {
+    let (mut t, b) = stage();
+    t.ui.set_theme(Theme::ledger().transition(Duration::ZERO));
+    let before = fills(&mut t);
+    t.hover(b);
+    assert_ne!(fills(&mut t), before);
+    assert!(!t.ui.needs_redraw());
+}
+
+/// A bar that is as long as its value.
+struct Meter(f32);
+
+impl Widget for Meter {
+    fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
+        let w = cx.smooth("length", self.0);
+        p.fill(Rect { w, ..cx.rect() }, Color::WHITE);
+    }
+}
+
+#[test]
+fn a_widget_of_your_own_can_move_smoothly() {
+    let mut t = Harness::new(100.0, 40.0);
+    t.ui.set_motion(true);
+    let root = t.ui.root();
+    let m = t.ui.add(root, Meter(10.0));
+    let length = |t: &mut Harness| match t.ui.paint().items.pop().unwrap().shape {
+        Shape::Box { rect, .. } => rect.w,
+        _ => unreachable!(),
+    };
+    assert_eq!(length(&mut t), 10.0);
+    t.ui[m].0 = 90.0;
+    assert_eq!(length(&mut t), 10.0);
+    t.advance(ms(40));
+    assert!((20.0..80.0).contains(&length(&mut t)));
+    t.advance(ms(100));
+    assert_eq!(length(&mut t), 90.0);
+}

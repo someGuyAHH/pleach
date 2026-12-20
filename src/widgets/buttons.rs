@@ -57,6 +57,7 @@ impl Widget for Button {
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
         let st = cx.state();
         let s = cx.style(Part::Button, State { pressed: self.down && st.hovered, ..st });
+        let s = cx.smooth_style("body", s);
         p.style(cx.rect(), &s);
         cx.draw_text(p, &self.text, cx.rect().inset_xy(4.0, 0.0), &s, Align::Center);
     }
@@ -118,18 +119,24 @@ impl<const S: bool> Widget for Toggle<S> {
         let (r, st) = (cx.rect(), cx.state());
         let mut s = cx.style(Part::Check, State { on: self.on, pressed: self.down, ..st });
         let mark = Rect::new(r.x, r.y + (r.h - Self::MARK.y) / 2.0, Self::MARK.x, Self::MARK.y).snapped(cx.ui.scale());
+        let on = cx.smooth("on", if self.on { 1.0 } else { 0.0 });
         if S {
             s.radius = (s.radius * 2.0).min(mark.h / 2.0);
+            if !self.on {
+                s.text = cx.theme().palette.edge;
+            }
+            let s = cx.smooth_style("body", s);
             p.style(mark, &s);
-            let knob = Rect::new(if self.on { mark.right() - 17.0 } else { mark.x + 3.0 }, mark.y + 3.0, 14.0, 14.0);
-            let color = if self.on { s.text } else { cx.theme().palette.edge };
-            p.rounded(knob, [(s.radius - 3.0).max(0.0); 4], color, Color::TRANSPARENT, 0.0);
+            let knob = Rect::new(mark.x + 3.0 + on * (mark.w - 20.0), mark.y + 3.0, 14.0, 14.0);
+            p.rounded(knob, [(s.radius - 3.0).max(0.0); 4], s.text, Color::TRANSPARENT, 0.0);
         } else {
             s.radius = s.radius.min(6.0);
+            let tick = cx.style(Part::Check, State { on: true, ..st }).text.fade(on);
+            let s = cx.smooth_style("body", s);
             p.style(mark, &s);
-            if self.on {
+            if on > 0.0 {
                 let at = |x: f32, y: f32| mark.pos() + vec2(x, y);
-                p.polyline(&[at(4.5, 9.5), at(7.7, 12.7), at(13.5, 5.8)], 2.2, s.text);
+                p.polyline(&[at(4.5, 9.5), at(7.7, 12.7), at(13.5, 5.8)], 2.2, tick);
             }
         }
         let label = cx.style(Part::Label, st);
@@ -213,6 +220,7 @@ impl Widget for OptionButton {
 
     fn draw(&mut self, cx: &mut Cx, p: &mut Painter) {
         let (r, s) = (cx.rect(), cx.style(Part::Button, cx.state()));
+        let s = cx.smooth_style("body", s);
         p.style(r, &s);
         let text = self.selected_text().unwrap_or_default().to_owned();
         cx.draw_text(p, &text, Rect::new(r.x + 11.0, r.y, r.w - 40.0, r.h), &s, Align::Start);

@@ -3,7 +3,8 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    geom::{Rect, Vec2, vec2},
+    geom::{Color, Rect, Vec2, vec2},
+    theme::Style,
     ui::Ui,
     widget::NodeId,
 };
@@ -165,6 +166,85 @@ fn progress(start: Instant, now: Instant, time: Duration) -> f32 {
     (now.saturating_duration_since(start).as_secs_f32() / time.as_secs_f32()).min(1.0)
 }
 
+/// Something a widget draws that follows its target smoothly.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Value {
+    Number(f32),
+    Style(Style),
+}
+
+impl Value {
+    fn mix(self, o: Value, t: f32) -> Value {
+        match (self, o) {
+            _ if t >= 1.0 => o,
+            (Value::Number(a), Value::Number(b)) => Value::Number(mix(a, b, t)),
+            (Value::Style(a), Value::Style(b)) => Value::Style(mix_styles(&a, &b, t)),
+            _ => o,
+        }
+    }
+}
+
+fn mix_styles(a: &Style, b: &Style, t: f32) -> Style {
+    let shadow = match (a.shadow, b.shadow) {
+        (None, None) => None,
+        (a, b) => Some(blend(a.unwrap_or_default(), b.unwrap_or_default(), t)),
+    };
+    Style {
+        fill: blend(a.fill, b.fill, t),
+        border: blend(a.border, b.border, t),
+        border_width: mix(a.border_width, b.border_width, t),
+        radius: mix(a.radius, b.radius, t),
+        lip: mix(a.lip, b.lip, t),
+        shadow,
+        text: blend(a.text, b.text, t),
+        // Letters of another size would move everything around them.
+        bold: b.bold,
+        font_size: b.font_size,
+    }
+}
+
+/// Like [`Color::mix`], but a colour that cannot be seen does not tint the other one.
+fn blend(a: Color, b: Color, t: f32) -> Color {
+    match (a.a, b.a) {
+        (0, _) => b.fade(t),
+        (_, 0) => a.fade(1.0 - t),
+        _ => a.mix(b, t),
+    }
+}
+
+/// What [`Cx::smooth`](crate::Cx::smooth) remembers between frames.
+pub(crate) struct Smooth {
+    pub key: (&'static str, usize),
+    from: Value,
+    to: Value,
+    /// While it is on its way.
+    start: Option<Instant>,
+    /// When it was last drawn.
+    frame: u64,
+}
+
+impl Smooth {
+    pub fn new(key: (&'static str, usize), to: Value) -> Self {
+        Smooth { key, from: to, to, start: None, frame: 0 }
+    }
+
+    /// The value to draw, and whether it is still moving. Jumps if it was not drawn in the last frame.
+    pub fn step(&mut self, to: Value, now: Instant, time: Duration, frame: u64) -> (Value, bool) {
+        if std::mem::replace(&mut self.frame, frame) + 1 < frame {
+            (self.from, self.to, self.start) = (to, to, None);
+        }
+        let at = |s: &Self| s.start.map_or(1.0, |start| Ease::Out.at(progress(start, now, time)));
+        if to != self.to {
+            (self.from, self.to, self.start) = (self.from.mix(self.to, at(self)), to, Some(now));
+        }
+        let t = at(self);
+        if t >= 1.0 {
+            self.start = None;
+        }
+        (self.from.mix(to, t), self.start.is_some())
+    }
+}
+
 type FrameFn = Box<dyn FnMut(&mut Ui, Duration) -> bool>;
 
 /// An [`Ui::on_frame`] handler and when it last ran.
@@ -176,6 +256,13 @@ pub(crate) struct OnFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_colour_fades_in_without_a_dark_tint() {
+        let half = blend(Color::TRANSPARENT, Color::WHITE, 0.5);
+        assert_eq!((half.r, half.a), (255, 128));
+        assert_eq!(blend(Color::WHITE, Color::TRANSPARENT, 0.5), half);
+    }
 
     #[test]
     fn placements_nest_and_can_be_undone() {
