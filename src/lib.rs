@@ -41,7 +41,9 @@ mod signal;
 pub mod testing;
 mod text;
 mod theme;
+mod theme_file;
 mod ui;
+mod watch;
 mod widget;
 mod widgets;
 
@@ -59,6 +61,7 @@ pub use shortcut::{Shortcut, ShortcutId};
 pub use signal::{Connection, Signal};
 pub use text::*;
 pub use theme::*;
+pub use theme_file::ThemeError;
 pub use ui::*;
 pub use widget::*;
 pub use widgets::*;

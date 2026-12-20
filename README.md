@@ -249,6 +249,46 @@ let card = StyleOverride {
 let panel = PanelContainer::new().style(card);
 ```
 
+### Theme files
+
+A theme can also be a text file. With `watch_file`, the window changes whenever you save it:
+
+```rust,no_run
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui) {
+    ui.watch_file("my.theme", |ui, text| match text.and_then(|t| Ok(Theme::parse(&t)?)) {
+        Ok(theme) => ui.set_theme(theme),
+        // The last good one stays.
+        Err(e) => eprintln!("my.theme: {e}"),
+    });
+}
+```
+
+```ini
+# What the whole theme shares comes first.
+base = petrol
+accent = #0d6672
+radius = 5
+
+[button]
+gradient = raised, mix(raised, ink, 4%)
+padding = 0 16
+
+[button:hover]
+fill = mix(raised, accent, 14%)
+
+[button.danger]
+text = accent
+```
+
+- **Top:** `base` (`ledger`, `petrol`, `brick` or `pebble`), `mode` (`system`, `light` or `dark`), `accent` (one colour, or one for light and one for dark), `light` and `dark` (four colours: background, raised surface, field, text), `font`, `font_size`, `radius`, `border`, `control_height`, `gap`, `buttons` (`outlined`, `raised` or `filled`) and `transition` in milliseconds.
+- **Sections:** `[part]`, `[part:state]` or `[part.variation]`, also combined, like `[row:on:hover]`. The parts are `button`, `field`, `panel`, `popup`, `tooltip`, `item`, `row`, `label`, `check`, `track`, `groove`, `progress`, `thumb`, `scroll_thumb` and `tab`. The states are `hover`, `pressed`, `focused`, `disabled` and `on`. If several sections fit, the later one wins.
+- **In a section:** `fill`, `gradient` (top, bottom), `border`, `border_width`, `radius`, `padding`, `lip`, `shadow` (colour, x, y, blur, spread), `text`, `bold` (`yes` or `no`) and `font_size`. Sides and corners take one value or go clockwise from the top. Two values mean top and bottom, then left and right.
+- **Colours:** `#rrggbb`, `#rrggbbaa`, `white`, `black`, `transparent`, or one from the palette: `panel`, `raised`, `field`, `ink`, `muted`, `line`, `edge`, `accent` and `on_accent`. `mix(a, b, 20%)` blends two, and `fade(a, 20%)` makes one see-through.
+
+A line that starts with `#` is a comment. A mistake gives an error with the number of its line.
+
 The default font is Atkinson Hyperlegible Next, which is included.
 
 Letters that the theme's font does not have come from the fonts installed on the computer. Finding them can take seconds the first time, so that happens on another thread: those letters stay blank until then, and the rest of the window goes on. If you expect such text, for example Japanese titles, call `ui.load_system_fonts()` at the start.

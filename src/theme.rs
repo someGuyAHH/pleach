@@ -5,6 +5,7 @@ use std::{collections::HashMap, fmt, rc::Rc, time::Duration};
 use crate::{
     geom::{Color, Corners, Sides, Vec2, vec2},
     text::{DEFAULT_FONT, Font},
+    theme_file::{self, ThemeError},
 };
 
 /// Whether to use the light or the dark palette.
@@ -209,7 +210,8 @@ pub struct Theme {
     light: [Color; 4],
     dark: [Color; 4],
     mode: ColorMode,
-    accent: Color,
+    /// For light and dark.
+    accents: [Color; 2],
     family: Rc<str>,
     pub font_size: f32,
     pub radius: f32,
@@ -224,12 +226,12 @@ pub struct Theme {
     /// The colours in use. Resolved when the theme is installed.
     pub palette: Palette,
     parts: Vec<(Part, PartFn)>,
-    variations: HashMap<String, VariationFn>,
+    variations: HashMap<String, Vec<VariationFn>>,
 }
 
 impl fmt::Debug for Theme {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Theme").field("accent", &self.accent).field("mode", &self.mode).finish_non_exhaustive()
+        f.debug_struct("Theme").field("accents", &self.accents).field("mode", &self.mode).finish_non_exhaustive()
     }
 }
 
@@ -250,7 +252,7 @@ impl Theme {
             light,
             dark,
             mode: ColorMode::System,
-            accent,
+            accents: [accent; 2],
             family: DEFAULT_FONT.into(),
             font_size: 16.0,
             radius: 0.0,
@@ -304,8 +306,13 @@ impl Theme {
     }
 
     /// The accent may be shifted a little to stay readable against the background.
-    pub fn accent(mut self, accent: Color) -> Self {
-        self.accent = accent;
+    pub fn accent(self, accent: Color) -> Self {
+        self.accents(accent, accent)
+    }
+
+    /// A different accent for each palette.
+    pub fn accents(mut self, light: Color, dark: Color) -> Self {
+        self.accents = [light, dark];
         self.resolve(false);
         self
     }
@@ -315,6 +322,30 @@ impl Theme {
         (self.light, self.dark) = (light, dark);
         self.resolve(false);
         self
+    }
+
+    pub(crate) fn light_colors(self, v: [Color; 4]) -> Self {
+        let dark = self.dark;
+        self.colors(v, dark)
+    }
+
+    pub(crate) fn dark_colors(self, v: [Color; 4]) -> Self {
+        let light = self.light;
+        self.colors(light, v)
+    }
+
+    /// Reads a theme from text. The README shows what it looks like.
+    ///
+    /// To change the theme while the application runs, give the file to
+    /// [`Ui::watch_file`](crate::Ui::watch_file).
+    ///
+    /// ```
+    /// # use pleach::prelude::*;
+    /// let theme = Theme::parse("base = petrol\n[button:hover]\nfill = mix(raised, accent, 20%)")?;
+    /// # Ok::<(), ThemeError>(())
+    /// ```
+    pub fn parse(text: &str) -> Result<Self, ThemeError> {
+        theme_file::parse(text)
     }
 
     /// Any installed font family, or one added with [`Ui::add_font`](crate::Ui::add_font).
@@ -374,7 +405,7 @@ impl Theme {
     /// Adds or extends a named variation. A node opts in by setting its `variation` to `name`.
     /// `primary`, `flat`, `heading` and `muted` are built in.
     pub fn variation(mut self, name: &str, f: impl Fn(&Theme, Part, State, &mut Style) + 'static) -> Self {
-        self.variations.insert(name.into(), Rc::new(f));
+        self.variations.entry(name.into()).or_default().push(Rc::new(f));
         self
     }
 
@@ -388,7 +419,8 @@ impl Theme {
 
     pub(crate) fn resolve(&mut self, system_dark: bool) {
         let dark = self.is_dark(system_dark);
-        self.palette = Palette::derive(if dark { self.dark } else { self.light }, self.accent, dark);
+        let tones = if dark { self.dark } else { self.light };
+        self.palette = Palette::derive(tones, self.accents[usize::from(dark)], dark);
     }
 
     /// The theme's font at its normal size.
@@ -530,7 +562,7 @@ impl Theme {
             ("muted", Part::Label) => s.text = p.muted,
             _ => {}
         }
-        if let Some(f) = self.variations.get(variation) {
+        for f in self.variations.get(variation).into_iter().flatten() {
             f(self, part, st, &mut s);
         }
         s

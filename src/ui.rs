@@ -31,6 +31,7 @@ use crate::{
     signal::{Connection, Handler, Signal},
     text::TextSystem,
     theme::{Part, State, Theme},
+    watch::WatchFn,
     widget::{Cursor, Event, Handle, Key, KeyPress, Mods, MouseButton, NodeId, Props, Widget, short_type_name},
     widgets::{GlView, TextureRect, VirtualList},
 };
@@ -258,6 +259,7 @@ pub struct Ui {
     blink_start: Instant,
     blinking: bool,
     pub(crate) inbox: Inbox,
+    pub(crate) files: Vec<Option<WatchFn>>,
 
     state: HashMap<TypeId, Box<dyn Any>>,
     pub(crate) clipboard: Box<dyn Clipboard>,
@@ -337,6 +339,7 @@ impl Ui {
             blink_start: now,
             blinking: false,
             inbox: Inbox::new(),
+            files: Vec::new(),
             state: HashMap::new(),
             clipboard: Box::new(LocalClipboard::default()),
             title: None,
