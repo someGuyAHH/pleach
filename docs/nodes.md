@@ -94,6 +94,20 @@ All indexes start at 0.
 
 Tab and Shift+Tab move between input nodes and tab rows. Keys listed below work while the node has focus. `ui.focus(node)` moves focus from code.
 
+`ui.shortcut(keys, |ui| ...)` runs something whatever has focus, and `ui.remove_shortcut(id)` takes it away again.
+
+| Keys | Meaning |
+| --- | --- |
+| `Key::Space` | Just that key |
+| `Mods::CTRL + Key::Char('f')` | With Ctrl. Letters are always lower case |
+| `Mods::CTRL + Mods::SHIFT + Key::Char('z')` | With both |
+| `Shortcut::new(Key::Right).repeats(true)` | Again and again while it is held |
+
+- The focused widget gets a key first. Among shortcuts for the same key, the newest one wins.
+- While the user types in a text field, only media keys, Escape, F keys and keys pressed with Ctrl or Alt count. While a menu is open, only media keys do.
+- Space runs its shortcut instead of something that was clicked with the mouse, but still presses a button reached with Tab.
+- The media keys are `PlayPause`, `Stop`, `NextTrack`, `PreviousTrack`, `VolumeUp`, `VolumeDown` and `Mute`.
+
 ## Input
 
 ### Button

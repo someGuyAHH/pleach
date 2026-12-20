@@ -378,23 +378,7 @@ fn mods(m: keyboard::ModifiersState) -> Mods {
 
 fn key_press(e: &KeyEvent, mods: Mods) -> KeyPress {
     let key = match &e.logical_key {
-        keyboard::Key::Named(n) => match n {
-            NamedKey::Space => Key::Space,
-            NamedKey::Enter => Key::Enter,
-            NamedKey::Escape => Key::Escape,
-            NamedKey::Tab => Key::Tab,
-            NamedKey::Backspace => Key::Backspace,
-            NamedKey::Delete => Key::Delete,
-            NamedKey::ArrowLeft => Key::Left,
-            NamedKey::ArrowRight => Key::Right,
-            NamedKey::ArrowUp => Key::Up,
-            NamedKey::ArrowDown => Key::Down,
-            NamedKey::Home => Key::Home,
-            NamedKey::End => Key::End,
-            NamedKey::PageUp => Key::PageUp,
-            NamedKey::PageDown => Key::PageDown,
-            n => format!("{n:?}").strip_prefix('F').and_then(|d| d.parse().ok()).map_or(Key::Other, Key::F),
-        },
+        keyboard::Key::Named(n) => named_key(*n),
         keyboard::Key::Character(c) => {
             let c = c.chars().next().map_or('\0', |c| c.to_lowercase().next().unwrap_or(c));
             Key::Char(if mods.ctrl && !c.is_ascii() { latin_key(e).unwrap_or(c) } else { c })
@@ -402,6 +386,33 @@ fn key_press(e: &KeyEvent, mods: Mods) -> KeyPress {
         _ => Key::Other,
     };
     KeyPress { key, mods, text: e.text.as_ref().map(ToString::to_string), repeat: e.repeat }
+}
+
+fn named_key(n: NamedKey) -> Key {
+    match n {
+        NamedKey::Space => Key::Space,
+        NamedKey::Enter => Key::Enter,
+        NamedKey::Escape => Key::Escape,
+        NamedKey::Tab => Key::Tab,
+        NamedKey::Backspace => Key::Backspace,
+        NamedKey::Delete => Key::Delete,
+        NamedKey::ArrowLeft => Key::Left,
+        NamedKey::ArrowRight => Key::Right,
+        NamedKey::ArrowUp => Key::Up,
+        NamedKey::ArrowDown => Key::Down,
+        NamedKey::Home => Key::Home,
+        NamedKey::End => Key::End,
+        NamedKey::PageUp => Key::PageUp,
+        NamedKey::PageDown => Key::PageDown,
+        NamedKey::MediaPlayPause | NamedKey::MediaPlay | NamedKey::MediaPause => Key::PlayPause,
+        NamedKey::MediaStop => Key::Stop,
+        NamedKey::MediaTrackNext => Key::NextTrack,
+        NamedKey::MediaTrackPrevious => Key::PreviousTrack,
+        NamedKey::AudioVolumeUp => Key::VolumeUp,
+        NamedKey::AudioVolumeDown => Key::VolumeDown,
+        NamedKey::AudioVolumeMute => Key::Mute,
+        n => format!("{n:?}").strip_prefix('F').and_then(|d| d.parse().ok()).map_or(Key::Other, Key::F),
+    }
 }
 
 /// The letter or digit on this key of a US keyboard, so Ctrl+C works on layouts without a C.
@@ -481,6 +492,17 @@ mod tests {
         assert_eq!(f.step(true, false), (true, true), "and it can be asked for again");
         assert_eq!(f.step(false, true), (false, true));
         assert_eq!(f.step(false, false), (false, false));
+    }
+
+    #[test]
+    fn media_and_function_keys_have_names() {
+        for n in [NamedKey::MediaPlay, NamedKey::MediaPause, NamedKey::MediaPlayPause] {
+            assert_eq!(named_key(n), Key::PlayPause);
+        }
+        assert_eq!(named_key(NamedKey::MediaTrackNext), Key::NextTrack);
+        assert_eq!(named_key(NamedKey::AudioVolumeMute), Key::Mute);
+        assert_eq!(named_key(NamedKey::F11), Key::F(11));
+        assert_eq!(named_key(NamedKey::MediaFastForward), Key::Other);
     }
 
     #[test]

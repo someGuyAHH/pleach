@@ -20,6 +20,7 @@ use crate::{
     geom::{Color, Rect, Vec2, vec2},
     remote::{Inbox, Remote},
     scene::{IntoNode, Scene},
+    shortcut::{Shortcut, ShortcutId},
     signal::{Connection, Handler, Signal},
     text::TextSystem,
     theme::{Part, State, Theme},
@@ -75,6 +76,7 @@ struct Popup {
 type CloseFn = Box<dyn FnMut(&mut Ui) -> bool>;
 
 /// Returns whether the timer goes on.
+type ShortcutFn = Box<dyn FnMut(&mut Ui)>;
 type TimerFn = Box<dyn FnMut(&mut Ui) -> bool>;
 
 struct Timer {
@@ -87,6 +89,7 @@ enum Queued {
     Signal { from: NodeId, name: &'static str, args: Box<dyn Any> },
     Event(NodeId, Event),
     ClosePopup(NodeId),
+    Shortcut(ShortcutId),
 }
 
 /// Raw input for a [`Ui`]. [`App`](crate::App) produces these; send them yourself to embed the
@@ -184,6 +187,9 @@ pub struct Ui {
     queue: VecDeque<Queued>,
     flushing: bool,
     timers: SlotMap<TimerId, Timer>,
+    /// The newest last.
+    shortcuts: Vec<(ShortcutId, Shortcut)>,
+    shortcut_handlers: SlotMap<ShortcutId, Option<ShortcutFn>>,
     now: Instant,
     blink_start: Instant,
     blinking: bool,
@@ -244,6 +250,8 @@ impl Ui {
             queue: VecDeque::new(),
             flushing: false,
             timers: SlotMap::with_key(),
+            shortcuts: Vec::new(),
+            shortcut_handlers: SlotMap::with_key(),
             now,
             blink_start: now,
             blinking: false,
@@ -613,6 +621,15 @@ impl Ui {
                     self.deliver(id, &e);
                 }
                 Queued::ClosePopup(id) => self.close_popup(id),
+                Queued::Shortcut(id) => {
+                    // Taken out while it runs, so it may remove itself.
+                    if let Some(mut f) = self.shortcut_handlers.get_mut(id).and_then(Option::take) {
+                        f(self);
+                        if let Some(slot) = self.shortcut_handlers.get_mut(id) {
+                            *slot = Some(f);
+                        }
+                    }
+                }
                 Queued::Signal { from, name, args } => {
                     for c in self.listeners.get(&(from, name)).cloned().unwrap_or_default() {
                         // Taken out while it runs, so it may change connections itself.
@@ -627,6 +644,33 @@ impl Ui {
             }
         }
         self.flushing = false;
+    }
+
+    // ---- Shortcuts ----
+
+    /// Runs `f` when a key is pressed, whatever has focus. The focused widget gets the key first, and
+    /// among shortcuts for the same key the newest one wins.
+    ///
+    /// While the user types in a text field, only media keys, Escape, F keys and keys pressed with
+    /// Ctrl or Alt count. While a menu is open, only media keys do. Space runs its shortcut instead
+    /// of a button that was clicked with the mouse, but still presses one reached with Tab.
+    ///
+    /// ```
+    /// # use pleach::prelude::*;
+    /// # fn build(ui: &mut Ui, search: Handle<LineEdit>) {
+    /// ui.shortcut(Key::Space, |_| println!("play or pause"));
+    /// ui.shortcut(Mods::CTRL + Key::Char('f'), move |ui| ui.focus(search));
+    /// # }
+    /// ```
+    pub fn shortcut(&mut self, keys: impl Into<Shortcut>, f: impl FnMut(&mut Ui) + 'static) -> ShortcutId {
+        let id = self.shortcut_handlers.insert(Some(Box::new(f)));
+        self.shortcuts.push((id, keys.into()));
+        id
+    }
+
+    pub fn remove_shortcut(&mut self, id: ShortcutId) {
+        self.shortcut_handlers.remove(id);
+        self.shortcuts.retain(|(s, _)| *s != id);
     }
 
     // ---- Window ----
@@ -970,10 +1014,19 @@ impl Ui {
                 return self.close_popup(root);
             }
         }
+        let shortcut = self.shortcut_for(&k);
+        // A button that was clicked with the mouse does not hold on to Space.
+        let repeat = k.repeat;
+        if key == Key::Space && !self.focus_by_keyboard && self.run_shortcut(shortcut, repeat) {
+            return;
+        }
         if let Some(f) = self.focused
             && self.is_enabled(f)
             && self.bubble(f, &Event::Key(k)).is_some()
         {
+            return;
+        }
+        if self.run_shortcut(shortcut, repeat) {
             return;
         }
         match key {
@@ -989,6 +1042,28 @@ impl Ui {
             Key::Char('0') if mods.ctrl && !mods.alt => self.set_zoom(1.0),
             _ => {}
         }
+    }
+
+    /// The shortcut a key press stands for, if it may run now.
+    fn shortcut_for(&mut self, k: &KeyPress) -> Option<(ShortcutId, Shortcut)> {
+        let found = *self.shortcuts.iter().rev().find(|(_, s)| s.matches(k))?;
+        let typing = !(k.mods.ctrl || k.mods.alt || matches!(k.key, Key::F(_) | Key::Escape));
+        let allowed = k.key.is_media() || (self.menus() == 0 && !(typing && self.is_typing()));
+        allowed.then_some(found)
+    }
+
+    /// Whether the focused widget takes text.
+    fn is_typing(&mut self) -> bool {
+        self.focused.is_some_and(|f| self.run(f, |w, cx| w.text_caret(cx)).flatten().is_some())
+    }
+
+    /// Returns whether there was one, even if it does not run because the key is only held.
+    fn run_shortcut(&mut self, shortcut: Option<(ShortcutId, Shortcut)>, repeat: bool) -> bool {
+        let Some((id, s)) = shortcut else { return false };
+        if s.repeats || !repeat {
+            self.queue.push_back(Queued::Shortcut(id));
+        }
+        true
     }
 
     /// Sends an event to a node and then its ancestors until one uses it. Returns that node.

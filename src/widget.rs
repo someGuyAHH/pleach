@@ -137,6 +137,7 @@ impl Mods {
     pub const NONE: Mods = Mods { shift: false, ctrl: false, alt: false };
     pub const SHIFT: Mods = Mods { shift: true, ..Mods::NONE };
     pub const CTRL: Mods = Mods { ctrl: true, ..Mods::NONE };
+    pub const ALT: Mods = Mods { alt: true, ..Mods::NONE };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,7 +159,23 @@ pub enum Key {
     PageUp,
     PageDown,
     F(u8),
+    /// The play key, the pause key and the one that does both.
+    PlayPause,
+    Stop,
+    NextTrack,
+    PreviousTrack,
+    VolumeUp,
+    VolumeDown,
+    Mute,
     Other,
+}
+
+impl Key {
+    /// Whether this is one of the keys for music and volume.
+    pub fn is_media(self) -> bool {
+        use Key::*;
+        matches!(self, PlayPause | Stop | NextTrack | PreviousTrack | VolumeUp | VolumeDown | Mute)
+    }
 }
 
 /// A key press. Holding a key sends repeats.

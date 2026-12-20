@@ -92,6 +92,8 @@ A signal belongs to a widget type, so the compiler checks what its handler recei
 
 `ui.on_pointer_over(node, |ui, over| ...)` tells when the pointer gets over a node or anything inside it, and when it leaves. A hidden pointer counts as gone, so together with `ui.hide_pointer_after` it can show and hide the controls of a video.
 
+`ui.shortcut(Mods::CTRL + Key::Char('f'), |ui| ...)` runs something when a key is pressed, whatever has focus. Plain keys don't count while the user types in a text field.
+
 Keep your program's data in the `Ui` and reach it from any handler:
 
 ```rust
