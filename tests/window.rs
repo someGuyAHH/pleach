@@ -1,4 +1,4 @@
-//! What an interface asks of its window: fullscreen, the pointer and closing.
+//! What an interface asks of its window: fullscreen, the pointer, files dropped on it and closing.
 
 use std::time::Duration;
 
@@ -230,4 +230,73 @@ fn the_frame_clock_stands_still_while_minimised() {
     t.ui.input(Input::Minimized(false));
     t.ui.paint();
     assert_eq!(t.ui.state::<Vec<Duration>>(), &[Duration::ZERO; 2], "the time away is not counted");
+}
+
+/// Keeps what `on_file_drop` says as the state of the [`Ui`].
+fn record_files(t: &mut Harness) {
+    t.ui.insert_state(Vec::<FileDrop>::new());
+    t.ui.on_file_drop(|ui, drop| ui.state_mut::<Vec<FileDrop>>().push(drop.clone()));
+}
+
+fn heard(t: &Harness) -> &[FileDrop] {
+    t.ui.state::<Vec<FileDrop>>()
+}
+
+#[test]
+fn files_are_held_over_the_window_and_dropped_in_order() {
+    let mut t = window();
+    record_files(&mut t);
+    let files = vec!["/z.flac".into(), "/a folder".into()];
+    t.hover_files(["/z.flac", "/a folder"]);
+    t.leave_files();
+    t.hover_files(&files);
+    t.drop_files(files.clone());
+    let hovered = FileDrop::Hovered(files.clone());
+    assert_eq!(heard(&t), &[hovered.clone(), FileDrop::Left, hovered, FileDrop::Dropped(files)]);
+}
+
+#[test]
+fn files_arrive_without_a_handler_focus_or_a_free_window() {
+    let mut t = window();
+    t.drop_files(["/nobody listens"]);
+    record_files(&mut t);
+    t.ui.input(Input::FocusLost);
+    t.ui.open_dialog(Label::new("Settings"));
+    t.drop_files(["/a"]);
+    assert_eq!(heard(&t), &[FileDrop::Dropped(vec!["/a".into()])]);
+}
+
+#[cfg(unix)]
+#[test]
+fn names_of_files_need_not_be_utf_8() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let mut t = window();
+    record_files(&mut t);
+    let name = OsStr::from_bytes(b"/caf\xe9.flac");
+    t.drop_files([name]);
+    assert_eq!(heard(&t), &[FileDrop::Dropped(vec![name.into()])]);
+}
+
+#[test]
+fn a_file_handler_can_change_the_interface_and_replace_itself() {
+    let mut t = window();
+    t.ui.insert_state(Vec::<&'static str>::new());
+    let root = t.ui.root();
+    let button = t.ui.add(root, Button::new("Add"));
+    t.ui.connect(button, Button::PRESSED, |ui, _| ui.state_mut::<Vec<&'static str>>().push("signal"));
+    t.ui.on_file_drop(move |ui, _| {
+        ui.state_mut::<Vec<&'static str>>().push("first");
+        ui.emit(button, Button::PRESSED, ());
+        // A drop inside a drop does not run the handler inside itself.
+        ui.input(Input::FileDrop(FileDrop::Left));
+        ui.on_file_drop(move |ui, _| {
+            ui.state_mut::<Vec<&'static str>>().push("second");
+            ui.remove(button);
+        });
+    });
+    t.drop_files(["/a"]);
+    assert_eq!(t.ui.state::<Vec<&'static str>>(), &["first", "signal"]);
+    t.drop_files(["/b"]);
+    t.drop_files(["/c"]);
+    assert_eq!(t.ui.state::<Vec<&'static str>>(), &["first", "signal", "second", "second"]);
 }

@@ -1,6 +1,7 @@
 //! Opening a window and running the event loop.
 
 use std::{
+    collections::HashSet,
     num::NonZeroU32,
     path::PathBuf,
     time::{Duration, Instant},
@@ -28,7 +29,7 @@ use crate::{
     geom::{Color, Vec2, vec2},
     render::GlRenderer,
     theme::Theme,
-    ui::{Clipboard, Input, Ui},
+    ui::{Clipboard, FileDrop, Input, Ui},
     widget::{Cursor, Key, KeyPress, Mods, MouseButton},
 };
 
@@ -107,6 +108,7 @@ impl App {
             next_frame: None,
             look_again: None,
             looked: None,
+            files: FileEvents::default(),
         };
         event_loop.run_app(&mut runner)?;
         runner.error.map_or(Ok(()), Err)
@@ -172,6 +174,70 @@ struct Runner {
     /// When to check once more whether the window is minimised.
     look_again: Option<Instant>,
     looked: Option<Instant>,
+    files: FileEvents,
+}
+
+/// Puts the files of one drag back together, as winit sends an event for each.
+#[derive(Default)]
+struct FileEvents {
+    /// Everything held over the window now, in order.
+    over: Vec<PathBuf>,
+    /// The same, to notice repeats: X11 sends all files again if the pointer moves on before the
+    /// other program has answered.
+    known: HashSet<PathBuf>,
+    /// What the interface has not heard of yet.
+    waiting: Vec<FileDrop>,
+}
+
+impl FileEvents {
+    /// Takes the event if it is about files, and returns whether it was.
+    fn take(&mut self, event: &WindowEvent) -> bool {
+        match event {
+            WindowEvent::HoveredFile(path) => {
+                if self.known.insert(path.clone()) {
+                    self.over.push(path.clone());
+                    if !matches!(self.waiting.last(), Some(FileDrop::Hovered(_))) {
+                        // Filled in once all of them are here.
+                        self.waiting.push(FileDrop::Hovered(Vec::new()));
+                    }
+                }
+            }
+            WindowEvent::HoveredFileCancelled => {
+                // X11 also sends this for things that are not files.
+                if !self.over.is_empty() {
+                    self.end_hover();
+                    self.waiting.push(FileDrop::Left);
+                }
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.end_hover();
+                match self.waiting.last_mut() {
+                    Some(FileDrop::Dropped(files)) => files.push(path.clone()),
+                    _ => self.waiting.push(FileDrop::Dropped(vec![path.clone()])),
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn fill_in(&mut self) {
+        if let Some(FileDrop::Hovered(files)) = self.waiting.last_mut() {
+            files.clone_from(&self.over);
+        }
+    }
+
+    fn end_hover(&mut self) {
+        self.fill_in();
+        self.over.clear();
+        self.known.clear();
+    }
+
+    /// What has happened since the last call, in order.
+    fn finish(&mut self) -> Vec<FileDrop> {
+        self.fill_in();
+        std::mem::take(&mut self.waiting)
+    }
 }
 
 /// Keeps a setting in step with the window when either side can change it, and the window may take
@@ -270,6 +336,12 @@ impl Runner {
         }
     }
 
+    fn deliver_files(&mut self) {
+        for drop in self.files.finish() {
+            self.ui.input(Input::FileDrop(drop));
+        }
+    }
+
     /// Carries changes made by the interface over to the window.
     fn sync(&mut self, event_loop: &ActiveEventLoop) {
         if self.ui.quit {
@@ -361,8 +433,14 @@ impl ApplicationHandler for Runner {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let scale = self.ui.scale();
+        // The files of one drag come right after each other, so the next event of another kind, or the
+        // end of the batch, means that they are all here.
+        if self.files.take(&event) {
+            return;
+        }
         self.ui.tick(Instant::now());
+        self.deliver_files();
+        let scale = self.ui.scale();
         match event {
             WindowEvent::CloseRequested => {
                 if self.ui.request_close() {
@@ -420,6 +498,7 @@ impl ApplicationHandler for Runner {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.ui.tick(Instant::now());
+        self.deliver_files();
         self.sync(event_loop);
         let next = self.ui.next_tick().into_iter().chain(self.next_frame).chain(self.look_again).min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
@@ -610,6 +689,71 @@ mod tests {
         assert_eq!(f.step(true, false), (true, true), "and it can be asked for again");
         assert_eq!(f.step(false, true), (false, true));
         assert_eq!(f.step(false, false), (false, false));
+    }
+
+    fn hover(path: &str) -> WindowEvent {
+        WindowEvent::HoveredFile(path.into())
+    }
+
+    fn drop(path: &str) -> WindowEvent {
+        WindowEvent::DroppedFile(path.into())
+    }
+
+    fn paths(paths: &[&str]) -> Vec<PathBuf> {
+        paths.iter().map(PathBuf::from).collect()
+    }
+
+    /// What the interface hears after one batch of events.
+    fn batch(files: &mut FileEvents, events: &[WindowEvent]) -> Vec<FileDrop> {
+        assert!(events.iter().all(|e| files.take(e)));
+        files.finish()
+    }
+
+    #[test]
+    fn files_of_one_drag_arrive_together_and_in_order() {
+        let mut f = FileEvents::default();
+        assert_eq!(batch(&mut f, &[hover("b"), hover("a")]), [FileDrop::Hovered(paths(&["b", "a"]))]);
+        assert_eq!(batch(&mut f, &[]), []);
+        assert_eq!(batch(&mut f, &[drop("b"), drop("a")]), [FileDrop::Dropped(paths(&["b", "a"]))]);
+        assert_eq!(batch(&mut f, &[]), []);
+        assert!(!f.take(&WindowEvent::Focused(true)));
+    }
+
+    #[test]
+    fn files_that_come_late_are_added_and_repeats_are_not() {
+        let mut f = FileEvents::default();
+        assert_eq!(batch(&mut f, &[hover("a"), hover("a")]), [FileDrop::Hovered(paths(&["a"]))]);
+        assert_eq!(batch(&mut f, &[hover("a")]), []);
+        assert_eq!(batch(&mut f, &[hover("a"), hover("b")]), [FileDrop::Hovered(paths(&["a", "b"]))]);
+    }
+
+    #[test]
+    fn leaving_only_counts_after_files_were_there() {
+        let mut f = FileEvents::default();
+        let left = WindowEvent::HoveredFileCancelled;
+        assert_eq!(batch(&mut f, std::slice::from_ref(&left)), []);
+        assert_eq!(batch(&mut f, &[hover("a")]).len(), 1);
+        assert_eq!(batch(&mut f, &[left.clone(), left.clone()]), [FileDrop::Left]);
+        assert_eq!(batch(&mut f, &[hover("a")]), [FileDrop::Hovered(paths(&["a"]))], "a new drag starts afresh");
+        assert_eq!(batch(&mut f, &[drop("a"), left]), [FileDrop::Dropped(paths(&["a"]))]);
+    }
+
+    #[test]
+    fn drags_in_the_same_batch_stay_apart() {
+        let mut f = FileEvents::default();
+        let left = WindowEvent::HoveredFileCancelled;
+        let events =
+            [hover("a"), left, hover("b"), hover("c"), drop("b"), drop("c"), hover("d"), drop("d"), hover("e")];
+        let expected = [
+            FileDrop::Hovered(paths(&["a"])),
+            FileDrop::Left,
+            FileDrop::Hovered(paths(&["b", "c"])),
+            FileDrop::Dropped(paths(&["b", "c"])),
+            FileDrop::Hovered(paths(&["d"])),
+            FileDrop::Dropped(paths(&["d"])),
+            FileDrop::Hovered(paths(&["e"])),
+        ];
+        assert_eq!(batch(&mut f, &events), expected);
     }
 
     #[test]

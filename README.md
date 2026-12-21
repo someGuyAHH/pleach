@@ -175,6 +175,24 @@ fn build(ui: &mut Ui) {
 
 `ui.set_fullscreen(true)` covers the screen and `ui.is_fullscreen()` tells whether it does. `ui.hide_pointer()` hides the pointer until it moves or a button is pressed, and `ui.hide_pointer_after(Duration::from_secs(2))` does so whenever it has been still for that long. `ui.raise()` brings the window to the front. `ui.set_title` and `ui.quit` do what they say.
 
+Files dragged in from another program arrive with `ui.on_file_drop`, all files of one drop together:
+
+```rust
+use pleach::prelude::*;
+
+fn build(ui: &mut Ui) {
+    let root = ui.root();
+    let hint = ui.add(root, Label::new("Drop files here"));
+    ui.on_file_drop(move |ui, drop| match drop {
+        FileDrop::Hovered(files) => ui[hint].set_text(format!("Files to add: {}", files.len())),
+        FileDrop::Left => ui[hint].set_text("Drop files here"),
+        FileDrop::Dropped(files) => ui[hint].set_text(format!("Files added: {}", files.len())),
+    });
+}
+```
+
+This works on X11, Windows and macOS, but not on Wayland. It also runs while a dialog is open.
+
 To save something before the window closes, or to ask first, use the hook:
 
 ```rust
@@ -406,6 +424,7 @@ assert!(t.ui[check].get_on());
 | `content_scale_factor` | `ui.set_zoom` |
 | `call_deferred` from a thread | `remote.run` |
 | `NOTIFICATION_WM_CLOSE_REQUEST` | `ui.before_close` |
+| `files_dropped` | `ui.on_file_drop` |
 
 ## Limits
 
@@ -415,6 +434,7 @@ assert!(t.ui[check].get_on());
 - A `GlView` is always opaque, and cannot get at the native display, which some kinds of hardware video decoding need.
 - All rows of a `VirtualList` have the same height. Past about 200,000 rows it no longer scrolls pixel by pixel.
 - What is dragged can only be dropped on a `VirtualList`, and not in another window or application.
+- Files cannot be dropped into the window on Wayland, which winit 0.30 does not support. On X11 links are followed, and one missing file or name that is not UTF-8 makes the whole drop go unnoticed.
 - Pictures from an `ImageSource` are not animated, and there is no network code: download files yourself.
 - A shader sees its own box or picture, not what is behind it. Every switch to another material costs a draw call.
 - Theme files cannot name shaders. Set those from code.

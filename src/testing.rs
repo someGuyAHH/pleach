@@ -13,13 +13,16 @@
 //! assert_eq!(t.ui[label].get_text(), "Pressed");
 //! ```
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     geom::{Rect, Vec2, vec2},
-    ui::{Input, Ui},
+    ui::{FileDrop, Input, Ui},
     widget::{Key, KeyPress, Mods, MouseButton, NodeId},
 };
 
@@ -111,6 +114,24 @@ impl Harness {
     pub fn scroll(&mut self, node: impl Into<NodeId>, pixels: f32) {
         self.hover(node);
         self.ui.input(Input::Scrolled(vec2(0.0, pixels)));
+    }
+
+    /// Holds files from another program over the window.
+    pub fn hover_files(&mut self, files: impl IntoIterator<Item = impl Into<PathBuf>>) {
+        let files = files.into_iter().map(Into::into).collect();
+        self.ui.input(Input::FileDrop(FileDrop::Hovered(files)));
+    }
+
+    /// Drags them away again.
+    pub fn leave_files(&mut self) {
+        self.ui.input(Input::FileDrop(FileDrop::Left));
+    }
+
+    /// Lets go of files over the window. A real window always hears of them with
+    /// [`hover_files`](Harness::hover_files) first.
+    pub fn drop_files(&mut self, files: impl IntoIterator<Item = impl Into<PathBuf>>) {
+        let files = files.into_iter().map(Into::into).collect();
+        self.ui.input(Input::FileDrop(FileDrop::Dropped(files)));
     }
 
     pub fn key(&mut self, key: Key) {

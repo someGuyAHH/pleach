@@ -7,6 +7,7 @@ use std::{
     any::{Any, TypeId},
     collections::{HashMap, VecDeque},
     ops::{Index, IndexMut},
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -112,6 +113,7 @@ type CloseFn = Box<dyn FnMut(&mut Ui) -> bool>;
 
 type ShaderErrorFn = Box<dyn FnMut(&mut Ui, &Shader, &str)>;
 type MinimizedFn = Box<dyn FnMut(&mut Ui, bool)>;
+type FileDropFn = Box<dyn FnMut(&mut Ui, &FileDrop)>;
 type ShortcutFn = Box<dyn FnMut(&mut Ui)>;
 /// Returns whether the timer goes on.
 type TimerFn = Box<dyn FnMut(&mut Ui) -> bool>;
@@ -148,6 +150,19 @@ pub enum Input {
     Mods(Mods),
     Key(KeyPress),
     Text(String),
+    /// Files from another program. Send those of one drag together.
+    FileDrop(FileDrop),
+}
+
+/// What happens with files dragged over the window from another program. See [`Ui::on_file_drop`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileDrop {
+    /// Files are held over the window. All paths known so far.
+    Hovered(Vec<PathBuf>),
+    /// They were dragged away again.
+    Left,
+    /// They were let go. Everything dropped together arrives in one call.
+    Dropped(Vec<PathBuf>),
 }
 
 /// Access to the system clipboard.
@@ -248,6 +263,7 @@ pub struct Ui {
     motion: bool,
     minimized: bool,
     on_minimized: Option<MinimizedFn>,
+    on_file_drop: Option<FileDropFn>,
     /// Whether the window should come to the front.
     pub(crate) raise: bool,
     /// Counts calls of [`Ui::paint`].
@@ -336,6 +352,7 @@ impl Ui {
             motion: true,
             minimized: false,
             on_minimized: None,
+            on_file_drop: None,
             raise: false,
             frame: 0,
             smoothing: false,
@@ -829,6 +846,46 @@ impl Ui {
         }
     }
 
+    /// Runs `f` when files from another program are dragged over the window, dragged away again or
+    /// dropped. Replaces an earlier handler.
+    ///
+    /// ```
+    /// # use pleach::prelude::*;
+    /// # fn build(ui: &mut Ui, hint: Handle<Label>) {
+    /// ui.on_file_drop(move |ui, drop| match drop {
+    ///     FileDrop::Hovered(files) => ui[hint].set_text(format!("Let go to add {}", files.len())),
+    ///     FileDrop::Left => ui[hint].set_text(""),
+    ///     FileDrop::Dropped(files) => {
+    ///         ui[hint].set_text("");
+    ///         ui.raise(); // The other program still has the keyboard.
+    ///         files.iter().for_each(|file| println!("{}", file.display()));
+    ///     }
+    /// });
+    /// # }
+    /// ```
+    ///
+    /// - After `Hovered` comes either `Left` or `Dropped`, not both. `Hovered` can come again with
+    ///   more files.
+    /// - The window does not need focus, and an open dialog or menu does not stop it. Check for one
+    ///   yourself if files should wait until it is closed.
+    /// - Folders arrive as one path. Paths need not be valid UTF-8 on every platform.
+    /// - Where in the window the files are is not known.
+    ///
+    /// Works on X11, Windows and macOS, but not on Wayland, where nothing arrives. On X11 links are
+    /// followed, so the path is that of the real file, and one file that cannot be found or whose
+    /// name is not valid UTF-8 makes the whole drag go unnoticed.
+    pub fn on_file_drop(&mut self, f: impl FnMut(&mut Ui, &FileDrop) + 'static) {
+        self.on_file_drop = Some(Box::new(f));
+    }
+
+    fn file_drop(&mut self, drop: &FileDrop) {
+        if let Some(mut f) = self.on_file_drop.take() {
+            f(self, drop);
+            // Unless it has put another one in its place.
+            self.on_file_drop.get_or_insert(f);
+        }
+    }
+
     /// Brings the window to the front and gives it focus, also when it is minimised. Some desktops
     /// only let it ask for attention.
     pub fn raise(&mut self) {
@@ -1120,6 +1177,7 @@ impl Ui {
                 }
             }
             Input::Minimized(m) => self.minimize(m),
+            Input::FileDrop(d) => self.file_drop(&d),
             Input::FocusLost => {
                 self.cancel_drag();
                 self.let_go();
