@@ -175,6 +175,8 @@ fn build(ui: &mut Ui) {
 
 `ui.set_fullscreen(true)` covers the screen and `ui.is_fullscreen()` tells whether it does. `ui.hide_pointer()` hides the pointer until it moves or a button is pressed, and `ui.hide_pointer_after(Duration::from_secs(2))` does so whenever it has been still for that long. `ui.raise()` brings the window to the front. `ui.set_title` and `ui.quit` do what they say.
 
+`ui.on_focus(|ui, focus| ...)` tells when the window gets the focus (`true`) or loses it to another window (`false`), for example to pause an effect while the user is in a game. It also runs once when the window opens. In tests, `gain_focus` and `lose_focus` of the `Harness` do the same.
+
 Files dragged in from another program arrive with `ui.on_file_drop`, all files of one drop together:
 
 ```rust

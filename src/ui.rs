@@ -113,6 +113,7 @@ type CloseFn = Box<dyn FnMut(&mut Ui) -> bool>;
 
 type ShaderErrorFn = Box<dyn FnMut(&mut Ui, &Shader, &str)>;
 type MinimizedFn = Box<dyn FnMut(&mut Ui, bool)>;
+type FocusFn = Box<dyn FnMut(&mut Ui, bool)>;
 type FileDropFn = Box<dyn FnMut(&mut Ui, &FileDrop)>;
 type ShortcutFn = Box<dyn FnMut(&mut Ui)>;
 /// Returns whether the timer goes on.
@@ -145,6 +146,8 @@ pub enum Input {
     Minimized(bool),
     /// Another window has the keyboard now. This ends whatever the mouse was holding.
     FocusLost,
+    /// The window has the keyboard now.
+    FocusGained,
     /// How far, in logical pixels. Positive `y` moves towards the end.
     Scrolled(Vec2),
     Mods(Mods),
@@ -263,6 +266,9 @@ pub struct Ui {
     motion: bool,
     minimized: bool,
     on_minimized: Option<MinimizedFn>,
+    /// Whether the window has the focus, once that is known.
+    window_focus: Option<bool>,
+    on_focus: Option<FocusFn>,
     on_file_drop: Option<FileDropFn>,
     /// Whether the window should come to the front.
     pub(crate) raise: bool,
@@ -352,6 +358,8 @@ impl Ui {
             motion: true,
             minimized: false,
             on_minimized: None,
+            window_focus: None,
+            on_focus: None,
             on_file_drop: None,
             raise: false,
             frame: 0,
@@ -846,6 +854,25 @@ impl Ui {
         }
     }
 
+    /// Runs `f` when the window gets the focus (`true`) or loses it to another window (`false`), for
+    /// example to pause effects while the user is elsewhere. Replaces an earlier handler.
+    ///
+    /// It also tells how things stand once the window opens, which on X11 can be `false` for a moment.
+    /// Whatever the mouse was holding has been let go before it hears of a loss.
+    pub fn on_focus(&mut self, f: impl FnMut(&mut Ui, bool) + 'static) {
+        self.on_focus = Some(Box::new(f));
+    }
+
+    fn change_focus(&mut self, focus: bool) {
+        if self.window_focus.replace(focus) == Some(focus) {
+            return;
+        }
+        if let Some(mut f) = self.on_focus.take() {
+            f(self, focus);
+            self.on_focus.get_or_insert(f);
+        }
+    }
+
     /// Runs `f` when files from another program are dragged over the window, dragged away again or
     /// dropped. Replaces an earlier handler.
     ///
@@ -1181,7 +1208,9 @@ impl Ui {
             Input::FocusLost => {
                 self.cancel_drag();
                 self.let_go();
+                self.change_focus(false);
             }
+            Input::FocusGained => self.change_focus(true),
             Input::Mods(m) => self.mods = m,
             Input::Key(k) => self.key(k),
             Input::Text(t) => {

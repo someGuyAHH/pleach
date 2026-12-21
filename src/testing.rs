@@ -116,6 +116,16 @@ impl Harness {
         self.ui.input(Input::Scrolled(vec2(0.0, pixels)));
     }
 
+    /// Switches to another window.
+    pub fn lose_focus(&mut self) {
+        self.ui.input(Input::FocusLost);
+    }
+
+    /// Switches to this window, for the first time or again.
+    pub fn gain_focus(&mut self) {
+        self.ui.input(Input::FocusGained);
+    }
+
     /// Holds files from another program over the window.
     pub fn hover_files(&mut self, files: impl IntoIterator<Item = impl Into<PathBuf>>) {
         let files = files.into_iter().map(Into::into).collect();

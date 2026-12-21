@@ -1,4 +1,4 @@
-//! What an interface asks of its window: fullscreen, the pointer, files dropped on it and closing.
+//! What an interface asks of its window: fullscreen, the pointer, focus, files dropped on it and closing.
 
 use std::time::Duration;
 
@@ -230,6 +230,87 @@ fn the_frame_clock_stands_still_while_minimised() {
     t.ui.input(Input::Minimized(false));
     t.ui.paint();
     assert_eq!(t.ui.state::<Vec<Duration>>(), &[Duration::ZERO; 2], "the time away is not counted");
+}
+
+/// Keeps what `on_focus` says as the state of the [`Ui`].
+fn record_focus(t: &mut Harness) {
+    t.ui.insert_state(Vec::<bool>::new());
+    t.ui.on_focus(|ui, focus| ui.state_mut::<Vec<bool>>().push(focus));
+}
+
+#[test]
+fn losing_and_getting_the_focus_is_told_once_each() {
+    let mut t = window();
+    record_focus(&mut t);
+    for _ in 0..2 {
+        t.gain_focus();
+        t.gain_focus();
+        t.lose_focus();
+        t.lose_focus();
+    }
+    assert_eq!(t.ui.state::<Vec<bool>>(), &[true, false, true, false]);
+}
+
+#[test]
+fn the_first_word_on_the_focus_counts_either_way() {
+    for focus in [true, false] {
+        let mut t = window();
+        record_focus(&mut t);
+        if focus {
+            t.gain_focus()
+        } else {
+            t.lose_focus()
+        }
+        assert_eq!(t.ui.state::<Vec<bool>>(), &[focus]);
+    }
+}
+
+#[test]
+fn a_drag_has_ended_when_the_focus_handler_runs() {
+    let mut t = window();
+    t.ui.insert_state(Vec::<bool>::new());
+    let root = t.ui.root();
+    let slider = t.ui.add(root, HSlider::new(0.0, 100.0, 50.0));
+    t.ui.on_focus(move |ui, _| {
+        let dragging = ui[slider].is_dragging();
+        ui.state_mut::<Vec<bool>>().push(dragging);
+    });
+    t.hover(slider);
+    t.press();
+    assert!(t.ui[slider].is_dragging());
+    t.lose_focus();
+    assert!(!t.ui[slider].is_dragging());
+    assert_eq!(t.ui.state::<Vec<bool>>(), &[false]);
+}
+
+#[test]
+fn what_a_focus_handler_changes_shows_in_the_next_frame() {
+    let mut t = window();
+    let root = t.ui.root();
+    let label = t.ui.add(root, Label::new(""));
+    t.ui.on_focus(move |ui, focus| ui[label].set_text(if focus { "" } else { "Paused" }));
+    let empty = t.ui.paint().items.len();
+    assert!(!t.ui.needs_redraw());
+    t.lose_focus();
+    assert!(t.ui.needs_redraw());
+    assert!(t.ui.paint().items.len() > empty);
+    t.gain_focus();
+    assert!(t.ui.needs_redraw());
+    assert_eq!(t.ui.paint().items.len(), empty);
+}
+
+#[test]
+fn a_focus_handler_can_replace_itself() {
+    let mut t = window();
+    t.ui.insert_state(Vec::<&'static str>::new());
+    t.ui.on_focus(|ui, _| {
+        ui.state_mut::<Vec<&'static str>>().push("first");
+        ui.on_focus(|ui, _| ui.state_mut::<Vec<&'static str>>().push("second"));
+    });
+    t.lose_focus();
+    t.gain_focus();
+    t.lose_focus();
+    assert_eq!(t.ui.state::<Vec<&'static str>>(), &["first", "second", "second"]);
 }
 
 /// Keeps what `on_file_drop` says as the state of the [`Ui`].
