@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fmt,
     ops::Range,
+    path::PathBuf,
     rc::Rc,
 };
 
@@ -95,6 +96,8 @@ pub enum Dragged {
         from: NodeId,
         value: Rc<dyn Any>,
     },
+    /// Files and folders from another program, see [`VirtualList::accepts_files`].
+    Files(Vec<PathBuf>),
 }
 
 impl Dragged {
@@ -102,7 +105,7 @@ impl Dragged {
     pub fn value<T: 'static>(&self) -> Option<&T> {
         match self {
             Dragged::Node { value, .. } => value.downcast_ref(),
-            Dragged::Rows { .. } => None,
+            Dragged::Rows { .. } | Dragged::Files(_) => None,
         }
     }
 }
@@ -168,6 +171,7 @@ pub struct VirtualList {
     reorderable: bool,
     draggable: bool,
     accepts_rows: bool,
+    accepts_files: bool,
 
     /// One for each row, as of the last refresh. Empty without a closure for them.
     keys: Vec<u64>,
@@ -229,6 +233,7 @@ impl VirtualList {
             reorderable: false,
             draggable: false,
             accepts_rows: false,
+            accepts_files: false,
             keys: Vec::new(),
             fixed: Vec::new(),
             selected: BTreeSet::new(),
@@ -296,6 +301,9 @@ impl VirtualList {
         draggable: bool, set_draggable, get_draggable;
         /// Whether rows of other lists can be dropped here. See [`VirtualList::ROWS_DROPPED`].
         accepts_rows: bool, set_accepts_rows, get_accepts_rows;
+        /// Whether the rows chosen with [`VirtualList::accepts_onto`] also take files from another
+        /// program. Files dropped elsewhere still go to [`Ui::on_file_drop`]. Works on X11 only.
+        accepts_files: bool, set_accepts_files, get_accepts_files;
     }
 
     pub fn count(mut self, n: usize) -> Self {

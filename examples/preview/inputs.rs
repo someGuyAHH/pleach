@@ -706,6 +706,7 @@ pub fn virtual_list(ui: &mut Ui, page: NodeId) {
         let songs = match &d.what {
             Dragged::Rows { rows, .. } => rows.len(),
             Dragged::Node { .. } => 1,
+            Dragged::Files(files) => files.len(),
         };
         ui.state_mut::<Music>().playlists[d.row].1 += songs;
         ui[playlists].refresh_row(d.row);

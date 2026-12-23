@@ -1,6 +1,6 @@
 //! What a [`VirtualList`] needs from the tree: building its rows, and dragging things to it.
 
-use std::{any::Any, rc::Rc, time::Duration};
+use std::{any::Any, path::PathBuf, rc::Rc, time::Duration};
 
 use super::{Queued, Ui};
 use crate::{
@@ -26,10 +26,12 @@ pub(super) struct Drag {
 }
 
 impl Drag {
-    pub fn from(&self) -> NodeId {
+    /// The node it comes from, if it is one of this window.
+    pub fn from(&self) -> Option<NodeId> {
         match &self.what {
-            Dragged::Rows { from, .. } => from.id(),
-            Dragged::Node { from, .. } => *from,
+            Dragged::Rows { from, .. } => Some(from.id()),
+            Dragged::Node { from, .. } => Some(*from),
+            Dragged::Files(_) => None,
         }
     }
 }
@@ -255,6 +257,32 @@ impl Ui {
         self.drag.as_ref().is_some_and(|d| matches!(d.what, Dragged::Node { .. }))
     }
 
+    pub(super) fn is_dragging_files(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| matches!(d.what, Dragged::Files(_)))
+    }
+
+    /// Files are held over the window, which lists can take as well.
+    pub(super) fn hold_files(&mut self, files: &[PathBuf]) {
+        if self.drag.is_none() || self.is_dragging_files() {
+            self.start_drag(Dragged::Files(files.to_vec()), String::new());
+        }
+    }
+
+    /// The files are gone, or let go. Returns whether a row took these.
+    pub(super) fn end_files(&mut self, dropped: Option<&[PathBuf]>) -> bool {
+        if !self.is_dragging_files() {
+            return false;
+        }
+        self.move_drag();
+        self.files_placed = false;
+        self.request_redraw();
+        let target = self.drag.take().and_then(|d| d.target);
+        let (Some(files), Some((list, Some(Place::Row(row))))) = (dropped, target) else { return false };
+        let what = Dragged::Files(files.to_vec());
+        self.emit_from(list, VirtualList::DROPPED_ONTO.name(), DroppedOnto { what, row });
+        true
+    }
+
     pub(crate) fn is_dragging(&self) -> bool {
         self.drag.is_some()
     }
@@ -275,9 +303,10 @@ impl Ui {
         self.move_drag();
     }
 
+    /// Another program decides when files are not dragged any more, so those stay.
     pub(super) fn cancel_drag(&mut self) {
         self.held = None;
-        if self.drag.take().is_some() {
+        if !self.is_dragging_files() && self.drag.take().is_some() {
             self.request_redraw();
         }
     }
@@ -286,22 +315,27 @@ impl Ui {
     fn drag_target(&self) -> Option<(NodeId, Option<Place>)> {
         let (p, drag) = (self.pointer?, self.drag.as_ref()?);
         let from = drag.from();
-        let source = self.list(from);
+        let source = from.and_then(|from| self.list(from));
+        let files = matches!(drag.what, Dragged::Files(_));
+        if files && !self.files_placed {
+            return None;
+        }
         // Whether it can go between rows, and onto them.
         let takes = |id: NodeId| {
             let list = self.list(id).filter(|_| self.is_enabled(id))?;
             let onto = list.source.onto.is_some();
             let (between, onto) = match source {
-                Some(_) if id == from => (list.get_reorderable(), false),
+                Some(_) if Some(id) == from => (list.get_reorderable(), false),
                 Some(s) => (s.get_draggable() && list.get_accepts_rows(), s.get_draggable() && onto),
-                None => (false, onto),
+                None => (false, onto && (!files || list.get_accepts_files())),
             };
             (between || onto).then_some((id, between, onto))
         };
         let over = self.hit(p).and_then(|h| self.ancestors(h).find_map(takes));
         let (id, between, onto) = over.or_else(|| {
             // Holding rows a little above or below their list scrolls it.
-            let (at, view) = (self.placement(from).undo(p), source?.view());
+            let (from, view) = (from?, source?.view());
+            let at = self.placement(from).undo(p);
             let near = at.x >= view.x && at.x < view.right() && at.y > view.y - REACH && at.y < view.bottom() + REACH;
             takes(from).filter(|_| near)
         })?;

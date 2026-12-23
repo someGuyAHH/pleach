@@ -560,6 +560,7 @@ fn playlists(list: VirtualList) -> (Harness, List, List) {
         let what = match &d.what {
             Dragged::Rows { rows, .. } => format!("{rows:?}"),
             Dragged::Node { .. } => d.what.value::<String>().unwrap().clone(),
+            Dragged::Files(files) => format!("{files:?}"),
         };
         say(ui, format!("{what} onto {}", d.row));
     });
@@ -569,6 +570,17 @@ fn playlists(list: VirtualList) -> (Harness, List, List) {
 
 fn right(row: f32) -> Vec2 {
     at(row) + vec2(200.0, 0.0)
+}
+
+/// The tops of the rows on the right that show that something would land on them.
+fn lit_rows(t: &mut Harness) -> Vec<f32> {
+    let accent = t.ui.theme().palette.accent;
+    let list = t.ui.paint();
+    let boxes = list.items.iter().filter_map(|i| match i.shape {
+        Shape::Box { rect, border, .. } if border == accent && rect.x >= 200.0 => Some(rect.y),
+        _ => None,
+    });
+    boxes.collect()
 }
 
 /// The letters that are drawn last, on top of everything.
@@ -595,6 +607,50 @@ fn songs_can_be_dropped_onto_a_playlist() {
 }
 
 #[test]
+fn files_from_another_program_can_be_dropped_onto_a_playlist() {
+    let (mut t, a, b) = playlists(rows().accepts_files(true));
+    t.ui.insert_state(Vec::<FileDrop>::new());
+    t.ui.on_file_drop(|ui, drop| ui.state_mut::<Vec<FileDrop>>().push(drop.clone()));
+    let heard = |t: &mut Harness| std::mem::take(t.ui.state_mut::<Vec<FileDrop>>());
+    let lit = |t: &mut Harness, row: f32| lit_rows(t) == [row * ROW];
+    let hovered = FileDrop::Hovered(vec!["/a".into()]);
+    t.hover_files_at(at(2.0), ["/a"]);
+    assert!(lit_rows(&mut t).is_empty());
+    // Nothing else ends it, and it is noticed when it moves on.
+    t.lose_focus();
+    t.key(Key::Escape);
+    t.ui.input(Input::FilesAt(right(2.4)));
+    assert!(lit(&mut t, 2.0));
+    t.drop_files_at(right(3.0), ["/a"]);
+    assert_eq!(log(&mut t), [r#"["/a"] onto 3"#]);
+    assert_eq!(heard(&mut t), [hovered.clone(), FileDrop::Left]);
+    assert!(lit_rows(&mut t).is_empty());
+    // Anywhere else, and on headings, it is as if there was no list.
+    for place in [right(0.0), right(8.0), at(2.0)] {
+        t.hover_files_at(place, ["/a"]);
+        t.drop_files_at(place, ["/a"]);
+        assert_eq!(heard(&mut t), [hovered.clone(), FileDrop::Dropped(vec!["/a".into()])]);
+    }
+    t.hover_files_at(right(2.0), ["/a"]);
+    t.leave_files();
+    assert!(lit_rows(&mut t).is_empty());
+    heard(&mut t);
+    // A list that was not asked to, a dialog in front, or a place that is not known.
+    t.ui[b].set_accepts_files(false);
+    t.drop_files_at(right(2.0), ["/a"]);
+    t.ui[b].set_accepts_files(true);
+    t.leave_files();
+    t.hover_files(["/a"]);
+    t.drop_files(["/a"]);
+    t.ui.open_dialog(Label::new("Settings"));
+    t.hover_files_at(right(2.0), ["/a"]);
+    t.drop_files_at(right(2.0), ["/a"]);
+    assert_eq!(heard(&mut t).iter().filter(|d| matches!(d, FileDrop::Dropped(_))).count(), 3);
+    assert!(log(&mut t).is_empty());
+    assert!(t.ui[a].get_selected().is_empty());
+}
+
+#[test]
 fn playlists_can_still_be_put_in_order() {
     let (mut t, ..) = playlists(rows().reorderable(true).draggable(true));
     t.drag(right(1.0), right(3.0));
@@ -613,24 +669,15 @@ fn a_row_can_take_songs_and_have_others_next_to_it() {
 #[test]
 fn the_playlist_under_the_pointer_lights_up() {
     let (mut t, ..) = playlists(rows());
-    let lit = |t: &mut Harness| {
-        let accent = t.ui.theme().palette.accent;
-        let list = t.ui.paint();
-        let boxes = list.items.iter().filter_map(|i| match i.shape {
-            Shape::Box { rect, border, .. } if border == accent && rect.x >= 200.0 => Some(rect.y),
-            _ => None,
-        });
-        boxes.collect::<Vec<_>>()
-    };
     t.move_to(at(4.0));
     t.press();
     t.move_to(right(2.0));
-    assert_eq!(lit(&mut t), [2.0 * ROW]);
+    assert_eq!(lit_rows(&mut t), [2.0 * ROW]);
     t.move_to(right(0.0));
-    assert!(lit(&mut t).is_empty());
+    assert!(lit_rows(&mut t).is_empty());
     t.move_to(right(3.0));
     t.key(Key::Escape);
-    assert!(lit(&mut t).is_empty());
+    assert!(lit_rows(&mut t).is_empty());
     t.release();
     assert!(log(&mut t).iter().all(|l| !l.contains("onto")));
 }

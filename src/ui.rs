@@ -155,6 +155,9 @@ pub enum Input {
     Text(String),
     /// Files from another program. Send those of one drag together.
     FileDrop(FileDrop),
+    /// Where the pointer is while such files are held over the window. Send it before each
+    /// [`Input::FileDrop`] too, or nothing if it is not known.
+    FilesAt(Vec2),
 }
 
 /// What happens with files dragged over the window from another program. See [`Ui::on_file_drop`].
@@ -239,6 +242,8 @@ pub struct Ui {
     /// Whether a row could not be built again because the pointer holds something in it.
     rows_wait: bool,
     drag: Option<Drag>,
+    /// Whether it is known where in the window files from another program are.
+    files_placed: bool,
     draggables: HashMap<NodeId, Draggable>,
     /// The draggable node that was pressed, and where.
     held: Option<(NodeId, Vec2)>,
@@ -336,6 +341,7 @@ impl Ui {
             lists: Vec::new(),
             rows_wait: false,
             drag: None,
+            files_placed: false,
             draggables: HashMap::new(),
             held: None,
             laying_out: false,
@@ -437,7 +443,7 @@ impl Ui {
         self.hovered = lost(self.hovered);
         self.focused = lost(self.focused);
         self.captured = self.captured.filter(|(n, _)| !gone.contains(n));
-        self.drag = self.drag.take().filter(|d| !gone.contains(&d.from()));
+        self.drag = self.drag.take().filter(|d| !d.from().is_some_and(|from| gone.contains(&from)));
         self.draggables.retain(|n, _| !gone.contains(n));
         self.held = self.held.filter(|(n, _)| !gone.contains(n));
         self.watched.retain(|n, _| !gone.contains(n));
@@ -896,7 +902,9 @@ impl Ui {
     /// - The window does not need focus, and an open dialog or menu does not stop it. Check for one
     ///   yourself if files should wait until it is closed.
     /// - Folders arrive as one path. Paths need not be valid UTF-8 on every platform.
-    /// - Where in the window the files are is not known.
+    /// - A [`VirtualList`](crate::widgets::VirtualList) with
+    ///   [`accepts_files`](crate::widgets::VirtualList::accepts_files) can take what is dropped onto
+    ///   its rows. Then this gets `Left`, as nothing is left to do here.
     ///
     /// Works on X11, Windows and macOS, but not on Wayland, where nothing arrives. On X11 links are
     /// followed, so the path is that of the real file, and one file that cannot be found or whose
@@ -905,7 +913,20 @@ impl Ui {
         self.on_file_drop = Some(Box::new(f));
     }
 
-    fn file_drop(&mut self, drop: &FileDrop) {
+    fn file_drop(&mut self, mut drop: &FileDrop) {
+        match drop {
+            FileDrop::Hovered(files) => self.hold_files(files),
+            FileDrop::Left => {
+                self.end_files(None);
+                self.pointer = None;
+            }
+            FileDrop::Dropped(files) => {
+                if self.end_files(Some(files)) {
+                    drop = &FileDrop::Left;
+                }
+            }
+        }
+        self.update_hover();
         if let Some(mut f) = self.on_file_drop.take() {
             f(self, drop);
             // Unless it has put another one in its place.
@@ -1169,7 +1190,7 @@ impl Ui {
                 }
                 self.start_node_drag(p);
                 self.update_hover();
-                if self.is_dragging_node() {
+                if self.is_dragging_node() || self.is_dragging_files() {
                     self.move_drag();
                 } else if let Some(id) = self.captured.map(|c| c.0).or(self.hovered) {
                     self.deliver(id, &Event::Move { pos: p });
@@ -1205,6 +1226,12 @@ impl Ui {
             }
             Input::Minimized(m) => self.minimize(m),
             Input::FileDrop(d) => self.file_drop(&d),
+            Input::FilesAt(p) => {
+                self.files_placed = true;
+                if self.pointer.replace(p) != Some(p) {
+                    self.move_drag();
+                }
+            }
             Input::FocusLost => {
                 self.cancel_drag();
                 self.let_go();
@@ -1273,7 +1300,7 @@ impl Ui {
         self.blink_start = self.now;
         self.request_redraw();
         let (key, mods) = (k.key, k.mods);
-        if key == Key::Escape && self.is_dragging() {
+        if key == Key::Escape && self.is_dragging() && !self.is_dragging_files() {
             return self.cancel_drag();
         }
         if let Some(p) = self.popups.last().filter(|p| p.is_attached())
@@ -1449,8 +1476,9 @@ impl Ui {
     }
 
     fn update_hover(&mut self) {
-        // While a node is dragged, only lists that want it react.
-        let under = self.pointer.filter(|_| !self.is_dragging_node()).and_then(|p| self.hit(p));
+        // While something is dragged that did not start in a list, only lists that want it react.
+        let free = !self.is_dragging_node() && !self.is_dragging_files();
+        let under = self.pointer.filter(|_| free).and_then(|p| self.hit(p));
         let new = match self.captured {
             Some((c, _)) => under.filter(|u| self.ancestors(*u).any(|a| a == c)).map(|_| c),
             None => under,
@@ -2036,8 +2064,10 @@ impl Ui {
         if self.tooltip_shown {
             self.paint_tooltip(&mut p);
         }
-        if let Some(d) = self.drag.as_ref().filter(|d| !d.label.is_empty()) {
-            let (text, from) = (d.label.clone(), d.from());
+        if let Some(d) = self.drag.as_ref().filter(|d| !d.label.is_empty())
+            && let Some(from) = d.from()
+        {
+            let (text, from) = (d.label.clone(), from);
             self.paint_note(&mut p, &text, from);
         }
         self.images.skip_unseen(self.frame);

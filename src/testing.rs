@@ -132,6 +132,18 @@ impl Harness {
         self.ui.input(Input::FileDrop(FileDrop::Hovered(files)));
     }
 
+    /// Holds files from another program over this place, as X11 tells it.
+    pub fn hover_files_at(&mut self, pos: Vec2, files: impl IntoIterator<Item = impl Into<PathBuf>>) {
+        self.ui.input(Input::FilesAt(pos));
+        self.hover_files(files);
+    }
+
+    /// Lets go of files from another program at this place.
+    pub fn drop_files_at(&mut self, pos: Vec2, files: impl IntoIterator<Item = impl Into<PathBuf>>) {
+        self.ui.input(Input::FilesAt(pos));
+        self.drop_files(files);
+    }
+
     /// Drags them away again.
     pub fn leave_files(&mut self) {
         self.ui.input(Input::FileDrop(FileDrop::Left));

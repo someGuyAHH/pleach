@@ -193,7 +193,7 @@ fn build(ui: &mut Ui) {
 }
 ```
 
-This works on X11, Windows and macOS, but not on Wayland. It also runs while a dialog is open.
+This works on X11, Windows and macOS, but not on Wayland. It also runs while a dialog is open. On X11, rows of a `VirtualList` can take the files themselves, see `accepts_files`.
 
 To save something before the window closes, or to ask first, use the hook:
 

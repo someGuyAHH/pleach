@@ -36,6 +36,9 @@ use crate::{
 /// How often to check whether the window is minimised, as X11 sends no event for it.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 
+/// How often to ask where files from another program are, which no event tells either.
+const FOLLOW_EVERY: Duration = Duration::from_millis(16);
+
 /// How far one notch of a mouse wheel scrolls.
 const WHEEL_STEP: f32 = 48.0;
 
@@ -109,6 +112,7 @@ impl App {
             look_again: None,
             looked: None,
             files: FileEvents::default(),
+            pointer: Pointer::default(),
         };
         event_loop.run_app(&mut runner)?;
         runner.error.map_or(Ok(()), Err)
@@ -175,6 +179,7 @@ struct Runner {
     look_again: Option<Instant>,
     looked: Option<Instant>,
     files: FileEvents,
+    pointer: Pointer,
 }
 
 /// Puts the files of one drag back together, as winit sends an event for each.
@@ -337,8 +342,24 @@ impl Runner {
     }
 
     fn deliver_files(&mut self) {
-        for drop in self.files.finish() {
+        let drops = self.files.finish();
+        if drops.is_empty() && self.files.over.is_empty() {
+            return;
+        }
+        let at = self.screen.as_ref().and_then(|s| self.pointer.look(&s.window));
+        let at = at.map(|at| at * (1.0 / self.ui.scale()));
+        if let Some(at) = at {
+            self.ui.input(Input::FilesAt(at));
+        }
+        for drop in drops {
+            // The one before may have taken it away.
+            if let (Some(at), false) = (at, drop == FileDrop::Left) {
+                self.ui.input(Input::FilesAt(at));
+            }
             self.ui.input(Input::FileDrop(drop));
+        }
+        if self.files.over.is_empty() {
+            self.pointer = Pointer::default();
         }
     }
 
@@ -500,7 +521,8 @@ impl ApplicationHandler for Runner {
         self.ui.tick(Instant::now());
         self.deliver_files();
         self.sync(event_loop);
-        let next = self.ui.next_tick().into_iter().chain(self.next_frame).chain(self.look_again).min();
+        let follow = (!self.files.over.is_empty()).then(|| Instant::now() + FOLLOW_EVERY);
+        let next = self.ui.next_tick().into_iter().chain(self.next_frame).chain(self.look_again).chain(follow).min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
@@ -515,16 +537,11 @@ impl ApplicationHandler for Runner {
 /// `false` if this is not X11 or did not work.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn raise_on_x11(window: &Window) -> bool {
-    use winit::raw_window_handle::RawWindowHandle;
     use x11rb::{
         connection::Connection,
         protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask},
     };
-    let id = match window.window_handle().map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Xlib(h)) => h.window as u32,
-        Ok(RawWindowHandle::Xcb(h)) => h.window.get(),
-        _ => return false,
-    };
+    let Some(id) = x11_id(window) else { return false };
     let send = || -> crate::Result {
         let (x, screen) = x11rb::connect(None)?;
         let root = x.setup().roots[screen].root;
@@ -541,6 +558,46 @@ fn raise_on_x11(window: &Window) -> bool {
 #[cfg(not(all(unix, not(target_os = "macos"))))]
 fn raise_on_x11(_: &Window) -> bool {
     false
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn x11_id(window: &Window) -> Option<u32> {
+    use winit::raw_window_handle::RawWindowHandle;
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(h) => Some(h.window as u32),
+        RawWindowHandle::Xcb(h) => Some(h.window.get()),
+        _ => None,
+    }
+}
+
+/// Asks X11 for the pointer. While another program drags something, no event tells where it is.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[derive(Default)]
+struct Pointer(Option<x11rb::rust_connection::RustConnection>);
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl Pointer {
+    /// Where in the window it is, in physical pixels.
+    fn look(&mut self, window: &Window) -> Option<Vec2> {
+        use x11rb::protocol::xproto::ConnectionExt;
+        let id = x11_id(window)?;
+        if self.0.is_none() {
+            self.0 = x11rb::connect(None).ok().map(|(x, _)| x);
+        }
+        let at = self.0.as_ref()?.query_pointer(id).ok()?.reply().ok()?;
+        at.same_screen.then(|| vec2(f32::from(at.win_x), f32::from(at.win_y)))
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[derive(Default)]
+struct Pointer;
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+impl Pointer {
+    fn look(&mut self, _: &Window) -> Option<Vec2> {
+        None
+    }
 }
 
 /// Three quarters of the time the screen shows a frame, which leaves room for frames that start late.

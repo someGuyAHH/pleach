@@ -402,6 +402,7 @@ A list of any length whose rows you build yourself, from any nodes. Only the row
 | `reorderable` | `bool`, the user can move rows | `false` |
 | `draggable` | `bool`, rows can be dragged to other lists | `false` |
 | `accepts_rows` | `bool`, takes rows of other lists | `false` |
+| `accepts_files` | `bool`, rows that accept things also take files from other programs | `false` |
 
 - **Create:** `VirtualList::new(height, |ui, i| ...)`. Every row has that height, and the closure returns the node for row `i`.
 - **While building only:** `.on_built(|ui, row, i| ...)` runs with every new row, to connect the signals of what is in it (`set_on_built` does it later, if it needs the list's own handle). `.key(|ui, i| ...)` gives a `u64` that stays with a row wherever it goes. `.fixed(|ui, i| ...)` says which rows are headings. Those cannot be selected, dragged or activated. `.accepts_onto(|ui, i| ...)` says which rows take what is dropped onto them. `.drag_label(|ui, rows| ...)` gives a text that follows the pointer while rows are dragged (`set_drag_label` does it later).
@@ -469,9 +470,12 @@ fn build(ui: &mut Ui, parent: NodeId) {
     ui.connect(playlists, VirtualList::DROPPED_ONTO, |_, d| match &d.what {
         Dragged::Rows { rows, .. } => println!("Songs {rows:?} to playlist {}", d.row),
         Dragged::Node { .. } => println!("Song {:?} to playlist {}", d.what.value::<u64>(), d.row),
+        Dragged::Files(files) => println!("Files {files:?} to playlist {}", d.row),
     });
 }
 ```
+
+With `accepts_files(true)`, those rows also take files that are dragged in from another program, as `Dragged::Files`. Files dropped anywhere else go to `ui.on_file_drop` as before. This works on X11 only: elsewhere the place is not known, and all files go to `ui.on_file_drop`.
 
 A list can have this and `reorderable` at once, because its own rows never land on each other. If it also has `accepts_rows`, the middle of a row means onto it and the edges mean next to it. Buttons and sliders inside a draggable node keep their own use of the mouse.
 
